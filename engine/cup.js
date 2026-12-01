@@ -267,9 +267,21 @@ function* stringPull(ctx) {
     const x = 0.25 + 0.5 * (k + 0.5) / rows;
     yield pourPath(ctx, (u) => [x, 0.2 + 0.6 * u], { rate: 1.5, dur: 0.8, single: true });
   }
-  for (let k = 0; k < 3; k++) {
-    const y0 = 0.3 + 0.2 * k;
-    yield ctx.stirAction((u) => [0.12 + 0.76 * u, y0 + 0.07 * Math.sin(u * Math.PI * 3 + k)], 2.2);
+  // lay real strings in folds across the stripes and pull each out by one end: the string slides
+  // along its own curves, so the paint is dragged into feathers and chevrons
+  const n = 2 + Math.floor(ctx.rng() * 2);
+  for (let k = 0; k < n; k++) {
+    const y0 = 0.3 + 0.4 * (k + 0.5) / n + (ctx.rng() - 0.5) * 0.04;
+    const amp = 0.04 + 0.04 * ctx.rng(), folds = 3 + Math.floor(ctx.rng() * 4);
+    const left = ctx.rng() < 0.5;                       // which end comes out
+    const pts = [];
+    for (let i = 0; i <= 240; i++) {
+      const t = i / 240;                                // tail -> head
+      const xx = left ? 0.86 - 0.72 * t : 0.14 + 0.72 * t;
+      pts.push([xx, y0 + amp * Math.sin(t * Math.PI * folds)]);
+    }
+    yield ctx.stringAction(pts, [left ? -0.95 : 0.95, (ctx.rng() - 0.5) * 0.1], 2.6);
+    ctx.liftString();
   }
-  yield wait(4);
+  yield wait(3);
 }

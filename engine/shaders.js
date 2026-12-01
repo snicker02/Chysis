@@ -5,6 +5,7 @@
 //   T  top     rgb = surface colour     a = cell id (its edges are the lacing)
 //   U  under   rgb = colour lower in the film (what a cell reveals)
 //   V  vel     rg = gravity/tilt/tool part of the mean velocity   ba = Marangoni part   (pixels / substep)
+//   W  string  rg = string velocity (RGBA8, 0.5 = 0, ±STRING_VMAX), b = closeness to the string; half res, rasterised on the CPU each frame
 //
 // Model: thin-film lubrication flow with a Bingham yield (paint levels then stops), conservative
 // upwind flux for h, semi-Lagrangian (midpoint) advection for colours. The surface moves faster
@@ -20,12 +21,13 @@ void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }
 const COMMON = `
 precision highp float;
 uniform sampler2D uS, uT, uU, uV;
+uniform sampler2D uStr; // string velocity field (tool type 5)
 uniform vec2 uRes, uPx;
 uniform float uRound;
 uniform float uK, uG, uTau, uMg;
 uniform vec2 uTilt;
 uniform vec4 uTool;    // pos.xy (px), radius (px), strength
-uniform vec4 uTool2;   // dir.xy (px/substep), type (0 none 1 blow 2 stir 3 swipe 4 torch), heat
+uniform vec4 uTool2;   // dir.xy (px/substep), type (0 none 1 blow 2 stir 3 swipe 4 torch 5 string), heat
 uniform vec4 uSrc[4];  // pos.xy, radius, peak thickness per substep
 uniform vec4 uSrcC[4]; // rgb, silicone
 uniform vec4 uSrcM[4]; // metallic, bury, opacity, 0
@@ -35,6 +37,7 @@ uniform float uPatchSeed;
 uniform float uQDecay, uQDiff;
 
 const float UMAX = 0.24;
+const float STRING_VMAX = 0.5;
 const vec2 EX = vec2(1.0, 0.0);
 const vec2 EY = vec2(0.0, 1.0);
 
@@ -78,6 +81,11 @@ float heatAt(vec2 p){
 }
 vec2 toolVel(vec2 p){
   float type = uTool2.z;
+  if (type > 4.5) {               // string: each bit of string drags the paint along its own length
+    vec4 w = texture2D(uStr, p * uPx);
+    vec2 v = (w.rg - 128.0 / 255.0) * (255.0 / 127.0) * STRING_VMAX;
+    return v * w.b * uTool.w;
+  }
   if (type < 0.5 || type > 3.5) return vec2(0.0);
   vec2 d = p - uTool.xy; float r = length(d); float R = max(uTool.z, 1.0);
   if (type < 1.5) {               // blow: radial push away from the nozzle + some of the drag
@@ -123,8 +131,8 @@ vec2 face(vec2 pA, vec2 pB, vec2 ax){
   float M = min(uMg * min(hf, 0.4), 0.08 / max(qm, 0.05));
   float mar = clamp(-M * (qB - qA), -0.1, 0.1);
   // blow and swipe drag the surface (shear): they ride with the Marangoni part, which the top layer
-  // feels 2x and the lower film barely; a stick (stir) moves the whole film
-  if (abs(uTool2.z - 2.0) < 0.5) g += tv; else mar += tv;
+  // feels 2x and the lower film barely; a stick (stir) or a string moves the whole film
+  if (abs(uTool2.z - 2.0) < 0.5 || uTool2.z > 4.5) g += tv; else mar += tv;   // stick and string move the whole film
   return vec2(g, mar);
 }
 float tot(vec2 v){ return clamp(v.x + 0.3 * v.y, -UMAX, UMAX); }   // h flux: Marangoni moves the surface far more than the film

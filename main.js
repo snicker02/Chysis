@@ -1,10 +1,11 @@
 // Chysis — acrylic paint pouring simulator. MIT © 2026 Brad Stefanov (snicker02)
-import { Sim } from './engine/sim.js?v=1.0.3';
-import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait } from './engine/cup.js?v=1.0.3';
-import { Recorder, recordingSupport } from './engine/recorder.js?v=1.0.3';
-import { initTabs } from './ui/tabs.js?v=1.0.3';
+import { Sim } from './engine/sim.js?v=1.1.0';
+import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait } from './engine/cup.js?v=1.1.0';
+import { Recorder, recordingSupport } from './engine/recorder.js?v=1.1.0';
+import { initTabs } from './ui/tabs.js?v=1.1.0';
+import { PourString, rasterizeString, makeStringField } from './engine/string.js?v=1.1.0';
 
-const VERSION = '1.0.3';
+const VERSION = '1.1.0';
 const STORE = 'chysis.settings.v1';
 const REF = 768;               // reference resolution: physics constants are tuned here
 const $ = (id) => document.getElementById(id);
@@ -17,7 +18,7 @@ document.querySelectorAll('.vv').forEach(e => { e.textContent = VERSION; });
 // ─────────────── settings ───────────────
 const DEFAULTS = {
   tool: 'pour', baseH: 0.08, toolSize: 0.03, toolStrength: 0.5, pourRate: 0.04, heat: 1.2,
-  pourFrom: 'cup', pourColor: 0, pourPattern: 'stream', autoRefill: true, swipeColor: '#ffffff',
+  pourFrom: 'cup', pourColor: 0, pourPattern: 'stream', autoRefill: true, swipeColor: '#ffffff', stringDip: 'none',
   cupMode: 'layered', cupLayers: 3, cupVolume: 0.12, dirt: 0.2,
   K: 40, G: 1, tau: 0.0008, cellRate: 0.3, cellR: 3, Mg: 1.2, qDiff: 0.04, speed: 12,
   tiltMax: 0.045, gloss: 0.65, dry: 0, bump: 0.4, light: 125, lace: 0.6, sparkle: 1,
@@ -62,6 +63,7 @@ function allocate(keep) {
   const sameShape = sim.w && (sim.round === bs.round) && Math.abs(sim.w / sim.h - bs.w / bs.h) < 1e-3;
   sim.setup(bs.w, bs.h, bs.round, keep && sameShape);
   N = Math.max(bs.w, bs.h); rs = N / REF;
+  resetString();
   fitView();
   updateUndo();
 }
@@ -172,6 +174,20 @@ const ctx = {
       },
     };
   },
+  // lay a string along pts (board units, tail first) and pull its head by pull (board units) over dur
+  stringAction(pts, pull, dur) {
+    let h0 = null;
+    return {
+      dur,
+      tick(u) {
+        if (!h0) { str.lay(pts.map(p => [p[0] * sim.w, p[1] * sim.h])); h0 = str.head(); }
+        strTarget = [h0[0] + pull[0] * sim.w * u, h0[1] + pull[1] * sim.h * u];
+        strPull = 1.4;
+        return null;
+      },
+    };
+  },
+  liftString() { liftString(false); },
   stirAction(path, dur) {
     return {
       dur,
@@ -222,6 +238,7 @@ function runTechnique(name) {
   if (!fn) return;
   sim.snapshot(); updateUndo();
   paused = false; syncPause();
+  liftString(false);
   director.run(fn(ctx), name);
   toast(name);
 }
@@ -238,8 +255,33 @@ let gesture = null;         // pinch / pan
 let tiltPad = [0, 0], tiltDev = null, tiltDrag = null;
 let paused = false;
 
+// ─────────────── the string ───────────────
+const str = new PourString();
+let strField = null;        // half-res velocity field, rasterised on the CPU
+let strTarget = null;       // where the string's head should be pulled to this frame (sim px)
+let strPull = 1;            // drag strength of the pull now in progress
+function strR() { return Math.max(2, P.toolSize * N * 0.4); }
+function resetString() {
+  str.clear(); strTarget = null;
+  if (sim.Str) { strField = makeStringField(sim.Str.w, sim.Str.h); sim.uploadStringField(strField.data); }
+}
+function liftString(say) { if (!str.active) return; str.clear(); strTarget = null; if (say) toast('String lifted'); }
+
 function startStroke(sp) {
   const tool = P.tool;
+  if (tool === 'string') {
+    const grabR = Math.max(0.04 * N, 16 * V.dpr * V.scale);
+    if (str.active && str.grab(sp, grabR)) {
+      sim.snapshot(); updateUndo();
+      stroke = { tool, mode: 'pull', pos: sp.slice(), last: sp.slice(), start: sp.slice(), t: 0 };
+    } else {
+      str.clear();
+      if (P.stringDip !== 'none') { sim.snapshot(); updateUndo(); }
+      stroke = { tool, mode: 'lay', pts: [sp.slice()], pos: sp.slice(), last: sp.slice(), start: sp.slice(), t: 0 };
+    }
+    if (paused) { paused = false; syncPause(); }
+    return;
+  }
   if (tool === 'flip') {
     sim.snapshot(); updateUndo();
     director.run(flipAt(clamp(sp[0] / sim.w, 0, 1), clamp(sp[1] / sim.h, 0, 1)), 'Flip cup');
@@ -262,7 +304,7 @@ canvas.addEventListener('pointerdown', (e) => {
     return;
   }
   if (pointers.size === 2) {
-    stroke = null; tiltDrag = null;
+    endStroke(); tiltDrag = null;
     const [a, b] = [...pointers.values()];
     gesture = { mode: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, s0: V.scale, m0: toSim((a.x + b.x) / 2, (a.y + b.y) / 2) };
     return;
@@ -292,10 +334,17 @@ canvas.addEventListener('pointermove', (e) => {
 });
 canvas.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') hover = toSim(e.clientX, e.clientY); });
 canvas.addEventListener('pointerleave', () => { hover = null; });
+function endStroke() {
+  if (stroke && stroke.tool === 'string' && stroke.mode === 'lay') {
+    stroke.pts.push(stroke.pos.slice());
+    if (str.lay(stroke.pts)) toast(coarse ? 'String laid — drag either end to pull it' : 'String laid — drag either end (the orange dots) to pull it', 2600);
+  }
+  stroke = null;
+}
 function endPointer(e) {
   pointers.delete(e.pointerId);
   if (gesture) { if (pointers.size === 0) gesture = null; return; }
-  if (pointers.size === 0) stroke = null;
+  if (pointers.size === 0) endStroke();
 }
 canvas.addEventListener('pointerup', endPointer);
 canvas.addEventListener('pointercancel', endPointer);
@@ -334,6 +383,7 @@ function toolRadius(t) {
     case 'blow': return R * 2.2;
     case 'torch': return R * 1.6;
     case 'stir': return R;
+    case 'string': return strR();
     default: return 0;
   }
 }
@@ -363,8 +413,36 @@ function frame(now) {
     if (director.busy || (stroke && stroke.tool === 'pour')) drawCupThrottled(now);
   }
   sim.render(null, V.cw, V.ch, V, look(), false);
+  drawOverlay();
   if (rec.active) recordFrame();
   if (!director.busy && rockOn) { rockOn = false; $('bRock').classList.remove('on'); }
+}
+
+// the string, drawn over the view (and into recordings)
+const ov = $('ov'), ovx = ov.getContext('2d');
+let ovDirty = false;
+function drawOverlay() {
+  if (ov.width !== V.cw || ov.height !== V.ch) { ov.width = V.cw; ov.height = V.ch; ovDirty = true; }
+  const laying = stroke && stroke.tool === 'string' && stroke.mode === 'lay';
+  const pts = laying ? stroke.pts : (str.active ? str.polyline() : null);
+  if (!ovDirty && !(pts && pts.length > 1)) return;
+  ovx.clearRect(0, 0, ov.width, ov.height); ovDirty = false;
+  if (!pts || pts.length < 2) return;
+  ovDirty = true;
+  const cx = (p) => (p[0] - V.cx) / V.scale + V.cw / 2, cy = (p) => V.ch - ((p[1] - V.cy) / V.scale + V.ch / 2);
+  const w = Math.max(1.6 * V.dpr, 0.7 * strR() / V.scale);
+  ovx.lineCap = 'round'; ovx.lineJoin = 'round';
+  ovx.beginPath(); ovx.moveTo(cx(pts[0]), cy(pts[0]));
+  for (let i = 1; i < pts.length; i++) ovx.lineTo(cx(pts[i]), cy(pts[i]));
+  ovx.strokeStyle = 'rgba(0,0,0,0.45)'; ovx.lineWidth = w + 2 * V.dpr; ovx.stroke();
+  const dip = P.stringDip !== 'none' && P.palette[+P.stringDip];
+  ovx.strokeStyle = dip ? dip.color : '#f3ecdc'; ovx.lineWidth = w; ovx.stroke();
+  if (!laying && !(stroke && stroke.mode === 'pull')) {      // grab handles at both ends
+    for (const e of [pts[0], pts[pts.length - 1]]) {
+      ovx.beginPath(); ovx.arc(cx(e), cy(e), 6 * V.dpr, 0, Math.PI * 2);
+      ovx.fillStyle = '#e0783c'; ovx.fill(); ovx.lineWidth = 1.5 * V.dpr; ovx.strokeStyle = '#fff'; ovx.stroke();
+    }
+  }
 }
 
 // n substeps of the simulation (one frame's worth)
@@ -373,6 +451,17 @@ function simulate(n) {
     applyPhysics();
     const dt = SIM_DT();
     const s0 = stroke ? stroke.last.slice() : null;
+    // the string: move its head once per frame, then rasterise its velocity (px / substep) for the passes
+    let strTool = null;
+    if (stroke && stroke.tool === 'string' && stroke.mode === 'pull') { strTarget = stroke.pos.slice(); strPull = 0.6 + 1.2 * P.toolStrength; }
+    if (str.active && strTarget) {
+      const moved = str.pullTo(strTarget);
+      if (rasterizeString(strField, moved > 0 ? str.polyline() : null, moved / n, strR())) sim.uploadStringField(strField.data);
+      if (moved > 0) strTool = { type: 5, x: 0, y: 0, r: 1, strength: strPull };
+    } else if (strField && strField.dirty) {
+      rasterizeString(strField, null, 0, 0); sim.uploadStringField(strField.data);
+    }
+    strTarget = null;
     for (let k = 0; k < n; k++) {
       let tool = null, srcs = [], tilt = null;
       if (pendingBase) {
@@ -409,6 +498,16 @@ function simulate(n) {
           case 'blow': tool = { type: 1, x, y, r: R * 2.2, strength: P.toolStrength * 0.6, dx, dy }; break;
           case 'torch': tool = { type: 4, x, y, r: R * 1.6, heat: P.heat * (0.4 + P.toolStrength) }; break; // ring radius: toolRadius('torch')
           case 'stir': tool = { type: 2, x, y, r: R, strength: 0.6 + P.toolStrength * 1.6, dx, dy }; break;
+          case 'string': {
+            if (stroke.mode !== 'lay') break;
+            stroke.pts.push([x, y]);
+            if (P.stringDip !== 'none') {           // a dipped string leaves a thin bead of paint where it lies
+              const e = P.palette[clamp(+P.stringDip, 0, P.palette.length - 1)];
+              const step = Math.hypot(dx, dy);
+              if (e && step > 1e-3) srcs.push({ x, y, r: strR() * 1.3, peak: Math.min(0.03, 0.0125 * step / (0.5 * strR())), rgb: hexToRgb(e.color), sil: +e.cells || 0, metal: +e.metal || 0, bury: 0.35 });
+            }
+            break;
+          }
           case 'tilt': {
             const tx = (stroke.pos[0] - stroke.start[0]) / (0.25 * N), ty = (stroke.pos[1] - stroke.start[1]) / (0.25 * N);
             const m = Math.hypot(tx, ty);
@@ -417,6 +516,7 @@ function simulate(n) {
           }
         }
       }
+      if (strTool && !tool) tool = strTool;
       if (!tilt) tilt = tiltDev || tiltPad;
       sim.p.tilt = [tilt[0] * P.tiltMax, tilt[1] * P.tiltMax];
       sim.step(tool, srcs.slice(0, 4));
@@ -480,11 +580,17 @@ const TOOL_NOTES = {
   torch: 'Hold over the paint to heat it: cells rise and pop open under the flame (more in paint with cell agent), and the paint loosens. Heat sets how fierce it is.',
   stir: 'Drag to pull the paint along like a stick or string.',
   tilt: 'Drag to tilt the board while you hold; let go to level it. The Tilt tab has a pad that stays tilted.',
+  string: 'Draw a string across the paint, then drag either end (orange dots) to pull it. The string slides along its own curves and drags the paint with it — loop it, zigzag it, then pull. Size sets its thickness, Strength how much paint it grips. Dip it to lay a bead of colour as you draw.',
 };
-const TOUCH_HINTS = { pour: 'drag to pour', flip: 'tap to flip the cup', swipe: 'drag to swipe', blow: 'drag to blow', torch: 'hold to heat', stir: 'drag to stir', tilt: 'drag to tilt' };
+const TOUCH_HINTS = { pour: 'drag to pour', flip: 'tap to flip the cup', swipe: 'drag to swipe', blow: 'drag to blow', torch: 'hold to heat', stir: 'drag to stir', tilt: 'drag to tilt', string: 'draw a string, then drag an end to pull' };
 function setTool(t) {
   P.tool = t; persist();
   document.querySelectorAll('#tools button').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+  const tb = document.querySelector(`#tools button[data-tool="${t}"]`);
+  if (tb && document.body.classList.contains('tabbed')) {   // keep the active tool visible in the scrolling strip
+    const strip = $('tools'), l = tb.offsetLeft, r = l + tb.offsetWidth;
+    if (l < strip.scrollLeft) strip.scrollLeft = l - 4; else if (r > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = r - strip.clientWidth + 4;
+  }
   $('toolNote').textContent = TOOL_NOTES[t] || '';
   document.querySelectorAll('[class*="tool-"]').forEach((el) => {
     const show = [...el.classList].some(c => c === 'tool-' + t);
@@ -492,7 +598,7 @@ function setTool(t) {
   });
   $('hint').textContent = coarse
     ? `${TOUCH_HINTS[t]} · pinch to zoom · two fingers to pan`
-    : `${TOUCH_HINTS[t]} · wheel to zoom · right-drag to pan · keys 1–7 tools, Space pause`;
+    : `${TOUCH_HINTS[t]} · wheel to zoom · right-drag to pan · keys 1–8 tools, Space pause`;
 }
 
 // palette editor
@@ -502,6 +608,10 @@ function fillPourColor() {
   P.pourColor = clamp(+P.pourColor || 0, 0, P.palette.length - 1);
   sel.value = String(P.pourColor);
   sel.style.display = P.pourFrom === 'color' ? '' : 'none';
+  const dip = $('stringDip');
+  if (P.stringDip !== 'none' && +P.stringDip >= P.palette.length) P.stringDip = 'none';
+  dip.innerHTML = '<option value="none">Not dipped</option>' + P.palette.map((e, i) => `<option value="${i}">Dipped in ${i + 1}. ${e.color}</option>`).join('');
+  dip.value = String(P.stringDip);
 }
 function renderPalette() {
   const list = $('palList');
@@ -632,6 +742,7 @@ function recordFrame() {
   const r = boardRectOnCanvas();
   recCtx.fillStyle = P.bgColor; recCtx.fillRect(0, 0, recCanvas.width, recCanvas.height);
   recCtx.drawImage(canvas, r.sx, r.sy, r.sw, r.sh, 0, 0, recCanvas.width, recCanvas.height);
+  if (str.active) recCtx.drawImage(ov, r.sx, r.sy, r.sw, r.sh, 0, 0, recCanvas.width, recCanvas.height);
   rec.onFrame();
 }
 async function toggleRec() {
@@ -764,8 +875,10 @@ function init() {
   document.querySelectorAll('#tools button').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
   $('bPause').addEventListener('click', () => { paused = !paused; syncPause(); });
   $('bUndo').addEventListener('click', doUndo);
-  const clearAll = () => { sim.snapshot(); updateUndo(); director.stop(); sim.clear(); refill(); };
+  const clearAll = () => { sim.snapshot(); updateUndo(); director.stop(); liftString(false); sim.clear(); refill(); };
   $('bClear').addEventListener('click', clearAll);
+  $('stringDip').addEventListener('change', () => { P.stringDip = $('stringDip').value; persist(); });
+  $('bLift').addEventListener('click', () => { if (str.active) liftString(true); else toast('No string on the board'); });
   const resetAll = async () => {
     director.stop(); stroke = null; gesture = null; pointers.clear(); rockOn = false; $('bRock').classList.remove('on');
     if (rec.active) await toggleRec();
@@ -833,8 +946,9 @@ function init() {
     if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'SELECT' || tg.tagName === 'TEXTAREA' || tg.isContentEditable)) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); doUndo(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const tools = ['pour', 'flip', 'swipe', 'blow', 'torch', 'stir', 'tilt'];
-    if (e.key >= '1' && e.key <= '7') { setTool(tools[+e.key - 1]); return; }
+    const tools = ['pour', 'flip', 'swipe', 'blow', 'torch', 'stir', 'string', 'tilt'];
+    if (e.key >= '1' && e.key <= '8') { setTool(tools[+e.key - 1]); return; }
+    if (e.key === 'Escape' && str.active) { liftString(true); return; }
     switch (e.key.toLowerCase()) {
       case ' ': e.preventDefault(); paused = !paused; syncPause(); break;
       case 'c': $('bClear').click(); break;
@@ -875,4 +989,4 @@ if (!localStorage.getItem('chysis.seen')) {
 }
 
 // hooks for tests / the console
-window.chysis = { sim, P, simulate, simSeconds: (t) => { let k = Math.round(t / SIM_DT()); while (k > 0) { const m = Math.min(k, 64); simulate(m); k -= m; } }, render: () => sim.render(null, V.cw, V.ch, V, look(), false), look, director, cup, view: V, runTechnique, setTool, refill, savePng, fitView, VERSION, get paused() { return paused; }, set paused(v) { paused = v; syncPause(); } };
+window.chysis = { sim, P, simulate, simSeconds: (t) => { let k = Math.round(t / SIM_DT()); while (k > 0) { const m = Math.min(k, 64); simulate(m); k -= m; } }, render: () => sim.render(null, V.cw, V.ch, V, look(), false), look, director, cup, view: V, str, runTechnique, setTool, refill, savePng, fitView, VERSION, get paused() { return paused; }, set paused(v) { paused = v; syncPause(); } };
