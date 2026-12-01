@@ -29,7 +29,7 @@ uniform vec4 uTool2;   // dir.xy (px/substep), type (0 none 1 blow 2 stir 3 swip
 uniform vec4 uSrc[4];  // pos.xy, radius, peak thickness per substep
 uniform vec4 uSrcC[4]; // rgb, silicone
 uniform vec4 uSrcM[4]; // metallic, bury, opacity, 0
-uniform float uSeed, uCellRate, uCellR, uCellQ, uCellGrid;
+uniform float uSeed, uCellRate, uCellR, uCellQ, uCellGrid, uHeatRate;
 uniform vec2 uGridOff;
 uniform float uQDecay, uQDiff;
 
@@ -139,7 +139,7 @@ float srcW(vec4 s, vec2 p, out float d){
 // cell nucleation, identical in every pass (same seed -> same cells)
 void spawn(vec2 p, out float core, out float cid, out float qs){
   core = 0.0; cid = 0.0; qs = 0.0;
-  if (uCellRate <= 0.0) return;
+  if (uCellRate <= 0.0 && uTool2.z != 4.0) return;
   vec2 pg = p + uGridOff;
   vec2 g = floor(pg / uCellGrid);
   vec3 r = hash33(vec3(g, uSeed));
@@ -149,12 +149,15 @@ void spawn(vec2 p, out float core, out float cid, out float qs){
   vec2 c = (g + 0.5) * uCellGrid + (r2.xy * 2.0 - 1.0) * m - uGridOff;
   if (inB(c) < 0.5) return;
   vec4 sc = tx(uS, c);
-  float prob = uCellRate * smoothstep(0.08, 0.6, sc.g) * smoothstep(0.04, 0.25, sc.r) * (1.0 + 6.0 * heatAt(c));
+  // heat brings up cells on its own (lower layers rise, surface tension drops), more so in silicone paint
+  float heat = heatAt(c);
+  float prob = uCellRate * smoothstep(0.08, 0.6, sc.g) * smoothstep(0.04, 0.25, sc.r)
+             + uHeatRate * heat * (0.3 + sc.g) * smoothstep(0.03, 0.2, sc.r);
   if (r.x >= prob) return;
   float dd = length(p - c);
   core = 1.0 - smoothstep(rad * 0.55, rad, dd);
   cid = 0.2 + 0.8 * r.z;
-  qs = uCellQ * (0.6 + 0.8 * r2.z);
+  qs = uCellQ * (0.6 + 0.8 * r2.z) * (1.0 + 0.8 * heat);   // torched cells open wider
 }
 `;
 
@@ -335,6 +338,7 @@ uniform vec3 uView;        // sim px per canvas px, centre.xy (sim px)
 uniform float uExport;     // 1: board fills the target, transparent outside a round board
 uniform float uGloss, uBump, uLight, uLace, uSparkle, uWet;
 uniform vec3 uBoard, uBg;
+uniform vec4 uCursor;      // tool ring: centre.xy (sim px), radius (sim px), alpha
 
 vec4 bl(sampler2D t, vec2 p){
   p = clamp(p, vec2(0.5), uRes - 0.5);
@@ -431,6 +435,11 @@ void main(){
   }
   float a = 1.0;
   if (uExport > 0.5) { a = mask; col = boardC; }
+  else if (uCursor.w > 0.0) {
+    float dr = abs(length(sp - uCursor.xy) - uCursor.z) / pxs;
+    col = mix(col, vec3(0.0), uCursor.w * 0.55 * (1.0 - smoothstep(1.0, 2.4, dr)));
+    col = mix(col, vec3(1.0), uCursor.w * 0.9 * (1.0 - smoothstep(0.3, 1.1, dr)));
+  }
   gl_FragColor = vec4(clamp(col, 0.0, 1.0), a);
 }
 `;

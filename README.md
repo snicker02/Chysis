@@ -25,7 +25,7 @@ Live: https://snicker02.github.io/Chysis/
 - **Flip** — tap where the flipped cup lands; the whole cup comes out at once.
 - **Swipe** — drag a thin, cell-rich coat over the paint.
 - **Blow** — hair dryer / straw: pushes the surface ahead of the nozzle.
-- **Torch** — heat: cells pop open and the paint loosens.
+- **Torch** — heat: cells rise and pop open under the flame (more in paint with cell agent), and the paint loosens.
 - **Stir** — a stick or string dragged through the film.
 - **Tilt** — tilt the board while you hold. The Tilt tab also has a pad that stays tilted, **Rock**, and device-tilt for phones.
 
@@ -98,6 +98,7 @@ sh tests/techs.sh techniques.png 256 12  # every technique, montage
 
 ## Changelog
 
+- **1.0.2** — the torch now works: heat nucleates cells on its own (more in paint with cell agent) and torched cells open wider; before, it only multiplied the normal cell rate, which is tiny, so it did almost nothing. A ring under the pointer shows each tool's reach (bright while torching). Exports never include the ring.
 - **1.0.1** — fix: once cells formed, the paint could break up into grey cross-hatched noise that kept spreading (most visible at detail 768+). The cell (Marangoni) push was a surface-tension diffusion with no explicit-step limit; it is now bounded, surfactant is capped, and the self-levelling limit is safe at puddle edges. Stable with every slider at its maximum. New **⟲ Reset all** button (top bar, and Export tab) returns the board, palette, cup, tilt, view and every setting to the defaults.
 - **1.0.0** — first release: thin-film flow, two-layer colour with MacCormack advection, Marangoni cells and lacing, eight techniques, seven tools, cup editor, Iris and shelf palettes, PNG / MP4 / WebM export, docked phone layout, themes.
 

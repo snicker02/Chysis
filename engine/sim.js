@@ -1,5 +1,5 @@
 // Chysis — GPU paint-pour simulation (WebGL1).
-import { VERT, VEL, STATE, ADV, TOP, BOT, RESAMPLE, COPY, RENDER } from './shaders.js?v=1.0.1';
+import { VERT, VEL, STATE, ADV, TOP, BOT, RESAMPLE, COPY, RENDER } from './shaders.js?v=1.0.2';
 
 function compile(gl, type, src) {
   const s = gl.createShader(type);
@@ -95,7 +95,7 @@ export class Sim {
     this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     this.p = {
       K: 25, G: 1, tau: 0.0012, Mg: 1.2, tilt: [0, 0],
-      cellRate: 0.0008, cellR: 2.2, cellQ: 1.0, qDecay: 0.9985, qDiff: 0.04,
+      cellRate: 0.0008, heatRate: 0.004, cellR: 2.2, cellQ: 1.0, qDecay: 0.9985, qDiff: 0.04,
     };
   }
 
@@ -211,7 +211,7 @@ export class Sim {
         .f4('uTool', t.x || 0, t.y || 0, t.r || 1, t.strength || 0)
         .f4('uTool2', t.dx || 0, t.dy || 0, t.type || 0, t.heat || 0)
         .v4('uSrc[0]', srcA).v4('uSrcC[0]', srcC).v4('uSrcM[0]', srcM)
-        .f1('uSeed', seed).f1('uCellRate', p.cellRate).f1('uCellR', p.cellR).f1('uCellQ', p.cellQ)
+        .f1('uSeed', seed).f1('uCellRate', p.cellRate).f1('uHeatRate', p.heatRate).f1('uCellR', p.cellR).f1('uCellQ', p.cellQ)
         .f1('uCellGrid', grid).f2('uGridOff', gox, goy)
         .f1('uQDecay', p.qDecay).f1('uQDiff', p.qDiff);
       return prog;
@@ -267,7 +267,8 @@ export class Sim {
       .f1('uExport', exportMode ? 1 : 0)
       .f1('uGloss', look.gloss).f1('uBump', look.bump).f1('uLight', look.light)
       .f1('uLace', look.lace).f1('uSparkle', look.sparkle).f1('uWet', look.wet)
-      .f3('uBoard', ...look.board).f3('uBg', ...look.bg);
+      .f3('uBoard', ...look.board).f3('uBg', ...look.bg)
+      .f4('uCursor', ...(look.cursor || [0, 0, 0, 0]));
     void pr;
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, F.S[0].t);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, F.T[0].t);

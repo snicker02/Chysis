@@ -1,10 +1,10 @@
 // Chysis — acrylic paint pouring simulator. MIT © 2026 Brad Stefanov (snicker02)
-import { Sim } from './engine/sim.js?v=1.0.1';
-import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait } from './engine/cup.js?v=1.0.1';
-import { Recorder, recordingSupport } from './engine/recorder.js?v=1.0.1';
-import { initTabs } from './ui/tabs.js?v=1.0.1';
+import { Sim } from './engine/sim.js?v=1.0.2';
+import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait } from './engine/cup.js?v=1.0.2';
+import { Recorder, recordingSupport } from './engine/recorder.js?v=1.0.2';
+import { initTabs } from './ui/tabs.js?v=1.0.2';
 
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 const STORE = 'chysis.settings.v1';
 const REF = 768;               // reference resolution: physics constants are tuned here
 const $ = (id) => document.getElementById(id);
@@ -72,6 +72,7 @@ function applyPhysics() {
   const p = sim.p;
   p.K = P.K; p.G = P.G * rs; p.tau = P.tau; p.Mg = P.Mg * rs;
   p.cellRate = 0.00015 * P.cellRate * P.cellRate / rs;
+  p.heatRate = 0.015 / rs;
   p.cellR = P.cellR * rs;
   p.qDiff = Math.min(0.22, P.qDiff * rs);
   p.qDecay = Math.pow(0.999, 1 / rs);
@@ -289,6 +290,8 @@ canvas.addEventListener('pointermove', (e) => {
   }
   if (stroke) stroke.pos = toSim(e.clientX, e.clientY);
 });
+canvas.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') hover = toSim(e.clientX, e.clientY); });
+canvas.addEventListener('pointerleave', () => { hover = null; });
 function endPointer(e) {
   pointers.delete(e.pointerId);
   if (gesture) { if (pointers.size === 0) gesture = null; return; }
@@ -320,8 +323,30 @@ function patternOffset(t) {
 let lastT = performance.now(), fps = 60, frames = 0, fpsT = lastT;
 let rockOn = false;
 
+// tool ring under the pointer (mouse: while hovering; touch: while pressed)
+let hover = null;
+function toolRadius(t) {
+  const R = P.toolSize * N;
+  switch (t) {
+    case 'pour': return Math.max(2, 0.012 * N * (P.toolSize / 0.03));
+    case 'flip': return 0.012 * N * 2.4;
+    case 'swipe': return R * 2;
+    case 'blow': return R * 2.2;
+    case 'torch': return R * 1.6;
+    case 'stir': return R;
+    default: return 0;
+  }
+}
+function cursorRing() {
+  const pos = stroke ? stroke.pos : hover;
+  const r = toolRadius(P.tool);
+  if (!pos || !r || gesture) return [0, 0, 0, 0];
+  const hot = P.tool === 'torch' && stroke;
+  return [pos[0], pos[1], r, hot ? 1 : 0.7];
+}
 function look() {
   return {
+    cursor: cursorRing(),
     gloss: P.gloss, wet: 1 - 0.85 * P.dry, bump: P.bump * (1 - 0.3 * P.dry), light: P.light * Math.PI / 180,
     lace: P.lace, sparkle: P.sparkle, board: hexToRgb(P.boardColor), bg: hexToRgb(P.bgColor),
   };
@@ -382,7 +407,7 @@ function simulate(n) {
           }
           case 'swipe': tool = { type: 3, x, y, r: R * 2, strength: 0.25, dx, dy }; srcs.push(...swipeCoat(x, y, dx, dy, R * 2)); break;
           case 'blow': tool = { type: 1, x, y, r: R * 2.2, strength: P.toolStrength * 0.6, dx, dy }; break;
-          case 'torch': tool = { type: 4, x, y, r: R * 1.6, heat: P.heat * (0.4 + P.toolStrength) }; break;
+          case 'torch': tool = { type: 4, x, y, r: R * 1.6, heat: P.heat * (0.4 + P.toolStrength) }; break; // ring radius: toolRadius('torch')
           case 'stir': tool = { type: 2, x, y, r: R, strength: 0.6 + P.toolStrength * 1.6, dx, dy }; break;
           case 'tilt': {
             const tx = (stroke.pos[0] - stroke.start[0]) / (0.25 * N), ty = (stroke.pos[1] - stroke.start[1]) / (0.25 * N);
@@ -452,7 +477,7 @@ const TOOL_NOTES = {
   flip: 'Tap where the flipped cup should land: the whole cup is released at once, then tilt or Rock to spread it.',
   swipe: 'Drag across the paint to swipe a thin coat (swipe colour) over it. The coat carries lots of cell agent, so cells open through it.',
   blow: 'Drag to blow the paint outward like a hair dryer or straw (Dutch pour).',
-  torch: 'Hold over the paint to heat it: cells pop open and the paint runs a little more freely.',
+  torch: 'Hold over the paint to heat it: cells rise and pop open under the flame (more in paint with cell agent), and the paint loosens. Heat sets how fierce it is.',
   stir: 'Drag to pull the paint along like a stick or string.',
   tilt: 'Drag to tilt the board while you hold; let go to level it. The Tilt tab has a pad that stays tilted.',
 };
@@ -584,7 +609,7 @@ function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 function boardBlob(scale) {
-  const img = sim.exportPixels(scale, look());
+  const img = sim.exportPixels(scale, { ...look(), cursor: [0, 0, 0, 0] });
   const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
   c.getContext('2d').putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
   return new Promise((res, rej) => c.toBlob(b => (b ? res(b) : rej(new Error('PNG encode failed'))), 'image/png'));
@@ -850,4 +875,4 @@ if (!localStorage.getItem('chysis.seen')) {
 }
 
 // hooks for tests / the console
-window.chysis = { sim, P, simulate, simSeconds: (t) => { let k = Math.round(t / SIM_DT()); while (k > 0) { const m = Math.min(k, 64); simulate(m); k -= m; } }, render: () => sim.render(null, V.cw, V.ch, V, look(), false), look, director, cup, runTechnique, setTool, refill, savePng, fitView, VERSION, get paused() { return paused; }, set paused(v) { paused = v; syncPause(); } };
+window.chysis = { sim, P, simulate, simSeconds: (t) => { let k = Math.round(t / SIM_DT()); while (k > 0) { const m = Math.min(k, 64); simulate(m); k -= m; } }, render: () => sim.render(null, V.cw, V.ch, V, look(), false), look, director, cup, view: V, runTechnique, setTool, refill, savePng, fitView, VERSION, get paused() { return paused; }, set paused(v) { paused = v; syncPause(); } };
