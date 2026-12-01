@@ -92,6 +92,7 @@ input[type=color] { width: 38px; height: 28px; padding: 0; border: 1px solid #33
 .tiltpad .dot { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px; border-radius: 50%; background: #e0783c; box-shadow: 0 2px 6px #000a; pointer-events: none; }
 
 [hidden] { display: none !important; }
+.credit { color: #8b8f99; font-size: 11.5px; text-align: center; padding: 14px 0 4px; }
 .fatal { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 30px; background: #101114f0; text-align: center; font-size: 15px; }
 
 /* ── phones: docked view, tabs underneath ── */

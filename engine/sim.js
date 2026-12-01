@@ -1,5 +1,5 @@
 // Chysis — GPU paint-pour simulation (WebGL1).
-import { VERT, VEL, STATE, ADV, TOP, BOT, RESAMPLE, COPY, RENDER } from './shaders.js?v=1.0.2';
+import { VERT, VEL, STATE, ADV, TOP, BOT, RESAMPLE, COPY, RENDER } from './shaders.js?v=1.0.3';
 
 function compile(gl, type, src) {
   const s = gl.createShader(type);
@@ -91,6 +91,7 @@ export class Sim {
     this.undoStack = [];
     this.undoMax = 4;
     this.stepCount = 0;
+    this.patchSeed = Math.floor(Math.random() * 1000);
     this.maxRB = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
     this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     this.p = {
@@ -154,6 +155,7 @@ export class Sim {
   }
   clear() {
     const gl = this.gl, F = this.F;
+    this.patchSeed = Math.floor(Math.random() * 1000);   // new pour, new cell-prone patches
     for (const o of [...F.S, ...F.T, ...F.U, F.V, F.X]) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, o.fb);
       gl.viewport(0, 0, o.w, o.h);
@@ -192,7 +194,7 @@ export class Sim {
     const gl = this.gl, F = this.F, p = this.p;
     this.stepCount++;
     const seed = (this.stepCount * 0.61803398875) % 997;
-    const grid = Math.max(5, Math.ceil(2 * p.cellR * 1.45 + 2));
+    const grid = Math.max(5, Math.ceil(2 * p.cellR * 2.6 + 2));
     const srcA = new Float32Array(16), srcC = new Float32Array(16), srcM = new Float32Array(16);
     (sources || []).slice(0, 4).forEach((s, i) => {
       srcA.set([s.x, s.y, s.r, s.peak], i * 4);
@@ -212,7 +214,7 @@ export class Sim {
         .f4('uTool2', t.dx || 0, t.dy || 0, t.type || 0, t.heat || 0)
         .v4('uSrc[0]', srcA).v4('uSrcC[0]', srcC).v4('uSrcM[0]', srcM)
         .f1('uSeed', seed).f1('uCellRate', p.cellRate).f1('uHeatRate', p.heatRate).f1('uCellR', p.cellR).f1('uCellQ', p.cellQ)
-        .f1('uCellGrid', grid).f2('uGridOff', gox, goy)
+        .f1('uCellGrid', grid).f2('uGridOff', gox, goy).f1('uPatchSeed', this.patchSeed)
         .f1('uQDecay', p.qDecay).f1('uQDiff', p.qDiff);
       return prog;
     };

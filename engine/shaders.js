@@ -31,6 +31,7 @@ uniform vec4 uSrcC[4]; // rgb, silicone
 uniform vec4 uSrcM[4]; // metallic, bury, opacity, 0
 uniform float uSeed, uCellRate, uCellR, uCellQ, uCellGrid, uHeatRate;
 uniform vec2 uGridOff;
+uniform float uPatchSeed;
 uniform float uQDecay, uQDiff;
 
 const float UMAX = 0.24;
@@ -120,13 +121,13 @@ vec2 face(vec2 pA, vec2 pB, vec2 ax){
   // cells feed back on themselves and the film turns to noise.
   float qm = max(0.5 * (qA + qB), max(qA, qB) * 0.5);
   float M = min(uMg * min(hf, 0.4), 0.08 / max(qm, 0.05));
-  float mar = clamp(-M * (qB - qA), -0.16, 0.16);
+  float mar = clamp(-M * (qB - qA), -0.1, 0.1);
   // blow and swipe drag the surface (shear): they ride with the Marangoni part, which the top layer
   // feels 2x and the lower film barely; a stick (stir) moves the whole film
   if (abs(uTool2.z - 2.0) < 0.5) g += tv; else mar += tv;
   return vec2(g, mar);
 }
-float tot(vec2 v){ return clamp(v.x + v.y, -UMAX, UMAX); }
+float tot(vec2 v){ return clamp(v.x + 0.3 * v.y, -UMAX, UMAX); }   // h flux: Marangoni moves the surface far more than the film
 
 float srcW(vec4 s, vec2 p, out float d){
   d = 0.0;
@@ -136,7 +137,17 @@ float srcW(vec4 s, vec2 p, out float d){
   return d / (d + 0.004);
 }
 
-// cell nucleation, identical in every pass (same seed -> same cells)
+// smooth value noise (patches of cell-prone paint)
+float vnoise(vec2 x){
+  vec2 i = floor(x), f = x - i; f = f * f * (3.0 - 2.0 * f);
+  float a = hash13(vec3(i, uPatchSeed)), b = hash13(vec3(i + vec2(1.0, 0.0), uPatchSeed));
+  float c = hash13(vec3(i + vec2(0.0, 1.0), uPatchSeed)), d = hash13(vec3(i + 1.0, uPatchSeed));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// cell nucleation, identical in every pass (same seed -> same cells).
+// Cells open where silicone-loaded paint has a *different* colour beneath it (the lower paint rises
+// through the top), they come up in patches, and their sizes are heavy-tailed: many small, a few large.
 void spawn(vec2 p, out float core, out float cid, out float qs){
   core = 0.0; cid = 0.0; qs = 0.0;
   if (uCellRate <= 0.0 && uTool2.z != 4.0) return;
@@ -144,20 +155,24 @@ void spawn(vec2 p, out float core, out float cid, out float qs){
   vec2 g = floor(pg / uCellGrid);
   vec3 r = hash33(vec3(g, uSeed));
   vec3 r2 = hash33(vec3(g + 71.7, uSeed + 17.31));
-  float rad = uCellR * (0.35 + 1.1 * r.y * r.y);
+  float size = r.y * r.y * r.y;                               // heavy tail
+  float rad = uCellR * (0.4 + 2.2 * size);
   float m = max(0.0, 0.5 * uCellGrid - rad - 0.5);
   vec2 c = (g + 0.5) * uCellGrid + (r2.xy * 2.0 - 1.0) * m - uGridOff;
   if (inB(c) < 0.5) return;
   vec4 sc = tx(uS, c);
-  // heat brings up cells on its own (lower layers rise, surface tension drops), more so in silicone paint
+  float contrast = length(tx(uT, c).rgb - tx(uU, c).rgb);
+  float patch = vnoise(c / (uRes.x * 0.11));
   float heat = heatAt(c);
-  float prob = uCellRate * smoothstep(0.08, 0.6, sc.g) * smoothstep(0.04, 0.25, sc.r)
-             + uHeatRate * heat * (0.3 + sc.g) * smoothstep(0.03, 0.2, sc.r);
+  float prob = uCellRate * smoothstep(0.08, 0.6, sc.g) * smoothstep(0.05, 0.3, sc.r)
+                         * smoothstep(0.06, 0.35, contrast) * smoothstep(0.3, 0.8, patch) * 2.5
+             // heat brings up cells on its own (lower layers rise, surface tension drops)
+             + uHeatRate * heat * (0.3 + sc.g) * smoothstep(0.03, 0.2, sc.r) * (0.25 + 0.75 * smoothstep(0.03, 0.25, contrast));
   if (r.x >= prob) return;
   float dd = length(p - c);
-  core = 1.0 - smoothstep(rad * 0.55, rad, dd);
+  core = 1.0 - smoothstep(rad * 0.6, rad, dd);
   cid = 0.2 + 0.8 * r.z;
-  qs = uCellQ * (0.6 + 0.8 * r2.z) * (1.0 + 0.8 * heat);   // torched cells open wider
+  qs = uCellQ * (0.55 + 0.25 * r2.z + 0.6 * size) * (1.0 + 0.35 * heat);   // big seeds push harder; torched cells open wider
 }
 `;
 
