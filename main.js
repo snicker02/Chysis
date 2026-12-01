@@ -1,10 +1,10 @@
 // Chysis — acrylic paint pouring simulator. MIT © 2026 Brad Stefanov (snicker02)
-import { Sim } from './engine/sim.js?v=1.0.2';
-import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait } from './engine/cup.js?v=1.0.2';
-import { Recorder, recordingSupport } from './engine/recorder.js?v=1.0.2';
-import { initTabs } from './ui/tabs.js?v=1.0.2';
+import { Sim } from './engine/sim.js?v=1.0.3';
+import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait } from './engine/cup.js?v=1.0.3';
+import { Recorder, recordingSupport } from './engine/recorder.js?v=1.0.3';
+import { initTabs } from './ui/tabs.js?v=1.0.3';
 
-const VERSION = '1.0.2';
+const VERSION = '1.0.3';
 const STORE = 'chysis.settings.v1';
 const REF = 768;               // reference resolution: physics constants are tuned here
 const $ = (id) => document.getElementById(id);
@@ -19,7 +19,7 @@ const DEFAULTS = {
   tool: 'pour', baseH: 0.08, toolSize: 0.03, toolStrength: 0.5, pourRate: 0.04, heat: 1.2,
   pourFrom: 'cup', pourColor: 0, pourPattern: 'stream', autoRefill: true, swipeColor: '#ffffff',
   cupMode: 'layered', cupLayers: 3, cupVolume: 0.12, dirt: 0.2,
-  K: 40, G: 1, tau: 0.0008, cellRate: 0.3, cellR: 3, Mg: 2, qDiff: 0.04, speed: 12,
+  K: 40, G: 1, tau: 0.0008, cellRate: 0.3, cellR: 3, Mg: 1.2, qDiff: 0.04, speed: 12,
   tiltMax: 0.045, gloss: 0.65, dry: 0, bump: 0.4, light: 125, lace: 0.6, sparkle: 1,
   baseColor: '#ffffff', boardColor: '#efece6', bgColor: '#2a2b30', shape: '1:1', res: coarse ? 512 : 768,
   techBase: true, pngScale: 2, recFmt: 'mp4', recFps: 30, mbps: 12,
@@ -72,7 +72,7 @@ function applyPhysics() {
   const p = sim.p;
   p.K = P.K; p.G = P.G * rs; p.tau = P.tau; p.Mg = P.Mg * rs;
   p.cellRate = 0.00015 * P.cellRate * P.cellRate / rs;
-  p.heatRate = 0.015 / rs;
+  p.heatRate = 0.007 / rs;
   p.cellR = P.cellR * rs;
   p.qDiff = Math.min(0.22, P.qDiff * rs);
   p.qDecay = Math.pow(0.999, 1 / rs);

@@ -39,7 +39,7 @@ All fields live in floating-point textures (WebGL1, `OES_texture_float` or half-
 
 - **Thickness** flows by thin-film (lubrication) physics: mobility grows with thickness², self-levelling pulls high paint down, tilt adds a body force, and a Bingham yield makes thin paint stop, so edges hold. The thickness update is a conservative upwind flux, so paint is never created or lost except where it runs off the board.
 - **Colour** is two layers: the surface, which moves faster than the film's mean (1.5× for gravity flow, 2× for surface-tension flow), and the paint lower in the film, which lags. Both are advected with MacCormack correction and a limiter, so pour boundaries stay crisp.
-- **Cells**: silicone-loaded paint nucleates surfactant spots at random. The surface-tension gradient (Marangoni flow) pushes the top layer outward, opening a circle of the lower colour, while the compressed rim becomes lacing. Surfactant dilutes as the cell stretches, so cells stop growing on their own; the torch makes more of them.
+- **Cells**: silicone-loaded paint nucleates surfactant spots where a different colour lies beneath it, in patches, with heavy-tailed sizes. The surface-tension gradient (Marangoni flow) pushes the top layer outward, opening a circle of the lower colour, while the compressed rim becomes lacing. Surfactant dilutes as the cell stretches, so cells stop growing on their own; the torch makes more of them.
 - **Look**: relief from thickness, a wet gloss that can be dried down, metallic flake, lacing darkness, light angle.
 
 Physics constants are tuned at 768 px and rescaled for other detail settings, so a pour looks about the same at any resolution (higher detail is just finer and slower).
@@ -98,6 +98,7 @@ sh tests/techs.sh techniques.png 256 12  # every technique, montage
 
 ## Changelog
 
+- **1.0.3** — more natural cells. They now open only where silicone-loaded paint has a *different* colour beneath it (the lower paint rising through), come up in patches rather than evenly, and have heavy-tailed sizes (many small, a few large; big seeds push harder). Cells are a surface effect, so they no longer dimple the film into glossy bubbles, and they open more gently. The torch is tuned to raise a crowd of cells instead of one blown-out patch. Default cell push lowered (2 → 1.2). Credit line added.
 - **1.0.2** — the torch now works: heat nucleates cells on its own (more in paint with cell agent) and torched cells open wider; before, it only multiplied the normal cell rate, which is tiny, so it did almost nothing. A ring under the pointer shows each tool's reach (bright while torching). Exports never include the ring.
 - **1.0.1** — fix: once cells formed, the paint could break up into grey cross-hatched noise that kept spreading (most visible at detail 768+). The cell (Marangoni) push was a surface-tension diffusion with no explicit-step limit; it is now bounded, surfactant is capped, and the self-levelling limit is safe at puddle edges. Stable with every slider at its maximum. New **⟲ Reset all** button (top bar, and Export tab) returns the board, palette, cup, tilt, view and every setting to the defaults.
 - **1.0.0** — first release: thin-film flow, two-layer colour with MacCormack advection, Marangoni cells and lacing, eight techniques, seven tools, cup editor, Iris and shelf palettes, PNG / MP4 / WebM export, docked phone layout, themes.
@@ -105,3 +106,7 @@ sh tests/techs.sh techniques.png 256 12  # every technique, montage
 ## License
 
 MIT © 2026 Brad Stefanov (snicker02)
+
+---
+
+Created with help from Claude AI
