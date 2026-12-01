@@ -16,7 +16,7 @@ with sync_playwright() as p:
     for k in range(20): pg.mouse.move(cx + k * 4, cy + k * 2); pg.wait_for_timeout(60)
     pg.mouse.up(); pg.wait_for_timeout(300)
     v1 = pg.evaluate(vol); print('after pour drag', v1, 'undo enabled', pg.evaluate("!document.getElementById('bUndo').disabled"))
-    for key, tool in zip('234567', ['flip', 'swipe', 'blow', 'torch', 'stir', 'tilt']):
+    for key, tool in zip('2345678', ['flip', 'swipe', 'blow', 'torch', 'stir', 'string', 'tilt']):
         pg.keyboard.press(key)
         assert pg.evaluate("window.chysis.P.tool") == tool, tool
         pg.mouse.move(cx, cy); pg.mouse.down()

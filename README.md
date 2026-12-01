@@ -15,18 +15,19 @@ Live: https://snicker02.github.io/Chysis/
 | Puddles | Several separate puddles, then rocked together |
 | Swipe | Ribbons of colour, then a thin coat of the swipe colour dragged across; cells open through it |
 | Dutch bloom | A centre pour blown outward into petals |
-| String pull | Stripes of colour with strings dragged through them |
+| String pull | Stripes of colour, then folded strings laid across them and pulled out by one end |
 
 **🎲 Surprise** picks a random palette, light angle and technique.
 
-## Tools (strip on the view, keys 1–7)
+## Tools (strip on the view, keys 1–8)
 
 - **Pour** — drag to pour from the cup (or from one palette colour). Patterns: stream, tree-ring wiggle, spiral, zigzag.
 - **Flip** — tap where the flipped cup lands; the whole cup comes out at once.
 - **Swipe** — drag a thin, cell-rich coat over the paint.
 - **Blow** — hair dryer / straw: pushes the surface ahead of the nozzle.
 - **Torch** — heat: cells rise and pop open under the flame (more in paint with cell agent), and the paint loosens.
-- **Stir** — a stick or string dragged through the film.
+- **Stir** — a stick dragged through the film.
+- **String** — a real string. Draw it across the paint (loops, zigzags, folds), then drag either end to pull it: the string slides along its own curves (follow-the-leader) and drags the paint with it into feathers and chevrons. It can be dipped in a palette colour to lay a bead of paint as you draw. Esc or *Lift string* removes it.
 - **Tilt** — tilt the board while you hold. The Tilt tab also has a pad that stays tilted, **Rock**, and device-tilt for phones.
 
 ## The cup
@@ -77,6 +78,7 @@ engine/
   shaders.js    GLSL ES 1.00: flow, MacCormack colour advection, cells, renderer
   sim.js        WebGL1 simulation driver, undo snapshots, export readback
   cup.js        palettes, the cup, scripted techniques
+  string.js     the pull string: follow-the-leader rope + velocity-field rasteriser
   recorder.js   WebM / MP4 recording (WebCodecs H.264 + small MP4 muxer)
 ui/tabs.js      phone tab layout
 snicker-ui.js   shared themes + export naming (canonical copy from snicker02.github.io)
@@ -89,8 +91,10 @@ No build step and no external dependencies (the shared shelf and gradient script
 
 ```
 node tests/glsl.mjs                      # every shader through glslangValidator
+node tests/string.mjs                    # string: length kept, follow-the-leader, rasteriser
 python3 -m http.server 8765 &            # then, with Playwright + Chrome:
 python3 tests/func.py                    # tools, undo, round board, resize
+python3 tests/stringpull.py              # draw a string with the mouse, pull it, measure the drag
 python3 tests/export.py                  # PNG / MP4 / WebM and file names
 python3 tests/shot.py out.png 390 844 'Flip cup' 8 384 touch   # layout screenshots
 sh tests/techs.sh techniques.png 256 12  # every technique, montage
@@ -98,6 +102,7 @@ sh tests/techs.sh techniques.png 256 12  # every technique, montage
 
 ## Changelog
 
+- **1.1.0** — new **String** tool (key 7; Tilt moves to 8). Draw a string on the paint, then drag either end to pull it: it slides along its own path like a real string, dragging the paint into feathers and chevrons. Optional dip colour lays a bead of paint where it lies. The **String pull** technique now uses real strings. The string's velocity is rasterised on the CPU into a half-resolution field each frame (`engine/string.js`), so a long, looping string costs the GPU nothing extra.
 - **1.0.3** — more natural cells. They now open only where silicone-loaded paint has a *different* colour beneath it (the lower paint rising through), come up in patches rather than evenly, and have heavy-tailed sizes (many small, a few large; big seeds push harder). Cells are a surface effect, so they no longer dimple the film into glossy bubbles, and they open more gently. The torch is tuned to raise a crowd of cells instead of one blown-out patch. Default cell push lowered (2 → 1.2). Credit line added.
 - **1.0.2** — the torch now works: heat nucleates cells on its own (more in paint with cell agent) and torched cells open wider; before, it only multiplied the normal cell rate, which is tiny, so it did almost nothing. A ring under the pointer shows each tool's reach (bright while torching). Exports never include the ring.
 - **1.0.1** — fix: once cells formed, the paint could break up into grey cross-hatched noise that kept spreading (most visible at detail 768+). The cell (Marangoni) push was a surface-tension diffusion with no explicit-step limit; it is now bounded, surfactant is capped, and the self-levelling limit is safe at puddle edges. Stable with every slider at its maximum. New **⟲ Reset all** button (top bar, and Export tab) returns the board, palette, cup, tilt, view and every setting to the defaults.

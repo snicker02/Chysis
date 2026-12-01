@@ -1,5 +1,5 @@
 // Chysis — GPU paint-pour simulation (WebGL1).
-import { VERT, VEL, STATE, ADV, TOP, BOT, RESAMPLE, COPY, RENDER } from './shaders.js?v=1.0.3';
+import { VERT, VEL, STATE, ADV, TOP, BOT, RESAMPLE, COPY, RENDER } from './shaders.js?v=1.1.0';
 
 function compile(gl, type, src) {
   const s = gl.createShader(type);
@@ -126,9 +126,10 @@ export class Sim {
   // (re)allocate. keep: resample the current painting into the new size (same board shape only)
   setup(w, h, round, keep) {
     const old = this.F, ow = this.w, oh = this.h;
-    if (!w || !h) { this.clearUndo(); this.freeFields(old); this.F = null; this.w = 0; this.h = 0; return; }
+    if (!w || !h) { this.clearUndo(); this.freeFields(old); this.F = null; this.w = 0; this.h = 0; this.freeStringField(); return; }
     const F = this.fields(w, h);
     this.F = F; this.w = w; this.h = h; this.round = !!round;
+    this.makeStringField();
     this.clearUndo();
     if (keep && old) {
       for (const k of ['S', 'T', 'U']) this.resampleInto(old[k][0], ow, oh, F[k][0]);
@@ -163,6 +164,30 @@ export class Sim {
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  // ── string field: half-res RGBA8, written on the CPU (rg = velocity, b = closeness) ──
+  makeStringField() {
+    const gl = this.gl;
+    this.freeStringField();
+    const sw = Math.ceil(this.w / 2), sh = Math.ceil(this.h / 2);
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    const data = new Uint8Array(sw * sh * 4);
+    for (let i = 0; i < data.length; i += 4) { data[i] = 128; data[i + 1] = 128; }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, sw, sh, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.Str = { t, w: sw, h: sh };
+  }
+  freeStringField() { if (this.Str) { this.gl.deleteTexture(this.Str.t); this.Str = null; } }
+  uploadStringField(data) {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE7);    // a spare unit: don't disturb the passes' bindings
+    gl.bindTexture(gl.TEXTURE_2D, this.Str.t);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.Str.w, this.Str.h, gl.RGBA, gl.UNSIGNED_BYTE, data);
   }
 
   // ── undo ──
@@ -205,7 +230,7 @@ export class Sim {
     const gox = Math.random() * grid, goy = Math.random() * grid;
     const setCommon = (prog) => {
       prog.use()
-        .i1('uS', 0).i1('uT', 1).i1('uU', 2).i1('uV', 3)
+        .i1('uS', 0).i1('uT', 1).i1('uU', 2).i1('uV', 3).i1('uStr', 6)
         .f2('uRes', this.w, this.h).f2('uPx', 1 / this.w, 1 / this.h)
         .f1('uRound', this.round ? 1 : 0)
         .f1('uK', p.K).f1('uG', p.G).f1('uTau', p.tau).f1('uMg', p.Mg)
@@ -230,6 +255,7 @@ export class Sim {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
     const S0 = F.S[0], T0 = F.T[0], U0 = F.U[0];
+    gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, this.Str.t);
     // V must not be bound while it is the target
     gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, null);
     setCommon(this.pVel); bind(S0, T0, U0, null);
