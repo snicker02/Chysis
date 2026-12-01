@@ -1,0 +1,106 @@
+# Chysis
+
+**Acrylic paint pouring in the browser.** Fill a cup with layered colours, flip it, tilt the board, and watch cells open through the paint. Chysis (Greek *χύσις*, "a pouring") simulates the paint as a thin flowing film on the GPU, so puddles spread and level, layers shear past each other, and silicone-loaded paint breaks into cells with lacing.
+
+Live: https://snicker02.github.io/Chysis/
+
+## Techniques (one tap, Pour tab)
+
+| Technique | What it does |
+|---|---|
+| Flip cup | Base coat, a layered cup released at once, then the board is rocked |
+| Dirty puddle | Randomly layered cup poured in one spot |
+| Tree ring | Many thin layers poured with a side-to-side wiggle along a short line |
+| Swirl | A split cup poured along an outward spiral |
+| Puddles | Several separate puddles, then rocked together |
+| Swipe | Ribbons of colour, then a thin coat of the swipe colour dragged across; cells open through it |
+| Dutch bloom | A centre pour blown outward into petals |
+| String pull | Stripes of colour with strings dragged through them |
+
+**🎲 Surprise** picks a random palette, light angle and technique.
+
+## Tools (strip on the view, keys 1–7)
+
+- **Pour** — drag to pour from the cup (or from one palette colour). Patterns: stream, tree-ring wiggle, spiral, zigzag.
+- **Flip** — tap where the flipped cup lands; the whole cup comes out at once.
+- **Swipe** — drag a thin, cell-rich coat over the paint.
+- **Blow** — hair dryer / straw: pushes the surface ahead of the nozzle.
+- **Torch** — heat: cells pop open and the paint loosens.
+- **Stir** — a stick or string dragged through the film.
+- **Tilt** — tilt the board while you hold. The Tilt tab also has a pad that stays tilted, **Rock**, and device-tilt for phones.
+
+## The cup
+
+Up to ten colours, each with **parts** (how much), **cells** (silicone / cell agent) and **metal** (metallic / pearl). Fill modes: **Layered**, **Dirty** (random order) and **Split**. The gauge on the view shows what is left, next-to-pour at the bottom. Palettes can come from the presets, the 🎲 button, the shared Iris gradient library, an image file, or an image on the shared shelf.
+
+## How it works
+
+All fields live in floating-point textures (WebGL1, `OES_texture_float` or half-float):
+
+- **Thickness** flows by thin-film (lubrication) physics: mobility grows with thickness², self-levelling pulls high paint down, tilt adds a body force, and a Bingham yield makes thin paint stop, so edges hold. The thickness update is a conservative upwind flux, so paint is never created or lost except where it runs off the board.
+- **Colour** is two layers: the surface, which moves faster than the film's mean (1.5× for gravity flow, 2× for surface-tension flow), and the paint lower in the film, which lags. Both are advected with MacCormack correction and a limiter, so pour boundaries stay crisp.
+- **Cells**: silicone-loaded paint nucleates surfactant spots at random. The surface-tension gradient (Marangoni flow) pushes the top layer outward, opening a circle of the lower colour, while the compressed rim becomes lacing. Surfactant dilutes as the cell stretches, so cells stop growing on their own; the torch makes more of them.
+- **Look**: relief from thickness, a wet gloss that can be dried down, metallic flake, lacing darkness, light angle.
+
+Physics constants are tuned at 768 px and rescaled for other detail settings, so a pour looks about the same at any resolution (higher detail is just finer and slower).
+
+## Export
+
+- **PNG** of the board at 1–4× the simulation size (round boards export with transparent corners).
+- **Video**: **MP4** (native recorder or H.264 via WebCodecs) and **WebM**. Records the board as you see it.
+- Files are named `Chysis YYMMDDHHmm.ext` by the shared `snicker-ui.js`.
+- **Shelf**: send the painting to any other snicker02 app; an image loaded here becomes the palette.
+- Settings (not the painting) save and load as JSON.
+
+## Controls
+
+| | Mouse / keys | Touch |
+|---|---|---|
+| Use tool | left-drag | one finger |
+| Zoom | wheel | pinch |
+| Pan | right- or middle-drag | two-finger drag |
+| Fit | F or ⤢ | ⤢ |
+| Pause | Space | ⏸ |
+| Undo | Ctrl/⌘+Z | ↶ |
+| Clear / Base coat / Surprise / PNG / Refill | C / B / S / P / R | buttons |
+| Reset everything to defaults | ⟲ Reset all | ⟲ Reset all |
+
+On phones the view stays docked at the top with the panel sections as tabs underneath.
+
+## Files
+
+```
+index.html      page + panel markup
+styles.css      layout (desktop and docked phone layout)
+main.js         app: settings, input, tools, director, exports
+engine/
+  shaders.js    GLSL ES 1.00: flow, MacCormack colour advection, cells, renderer
+  sim.js        WebGL1 simulation driver, undo snapshots, export readback
+  cup.js        palettes, the cup, scripted techniques
+  recorder.js   WebM / MP4 recording (WebCodecs H.264 + small MP4 muxer)
+ui/tabs.js      phone tab layout
+snicker-ui.js   shared themes + export naming (canonical copy from snicker02.github.io)
+tests/          headless checks (shader validation, layouts, exports, physics snapshots)
+```
+
+No build step and no external dependencies (the shared shelf and gradient scripts load from snicker02.github.io when available).
+
+## Tests
+
+```
+node tests/glsl.mjs                      # every shader through glslangValidator
+python3 -m http.server 8765 &            # then, with Playwright + Chrome:
+python3 tests/func.py                    # tools, undo, round board, resize
+python3 tests/export.py                  # PNG / MP4 / WebM and file names
+python3 tests/shot.py out.png 390 844 'Flip cup' 8 384 touch   # layout screenshots
+sh tests/techs.sh techniques.png 256 12  # every technique, montage
+```
+
+## Changelog
+
+- **1.0.1** — fix: once cells formed, the paint could break up into grey cross-hatched noise that kept spreading (most visible at detail 768+). The cell (Marangoni) push was a surface-tension diffusion with no explicit-step limit; it is now bounded, surfactant is capped, and the self-levelling limit is safe at puddle edges. Stable with every slider at its maximum. New **⟲ Reset all** button (top bar, and Export tab) returns the board, palette, cup, tilt, view and every setting to the defaults.
+- **1.0.0** — first release: thin-film flow, two-layer colour with MacCormack advection, Marangoni cells and lacing, eight techniques, seven tools, cup editor, Iris and shelf palettes, PNG / MP4 / WebM export, docked phone layout, themes.
+
+## License
+
+MIT © 2026 Brad Stefanov (snicker02)

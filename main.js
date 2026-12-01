@@ -1,0 +1,853 @@
+// Chysis — acrylic paint pouring simulator. MIT © 2026 Brad Stefanov (snicker02)
+import { Sim } from './engine/sim.js?v=1.0.1';
+import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait } from './engine/cup.js?v=1.0.1';
+import { Recorder, recordingSupport } from './engine/recorder.js?v=1.0.1';
+import { initTabs } from './ui/tabs.js?v=1.0.1';
+
+const VERSION = '1.0.1';
+const STORE = 'chysis.settings.v1';
+const REF = 768;               // reference resolution: physics constants are tuned here
+const $ = (id) => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const coarse = matchMedia('(pointer: coarse)').matches;
+
+document.getElementById('ver').textContent = 'v' + VERSION;
+document.querySelectorAll('.vv').forEach(e => { e.textContent = VERSION; });
+
+// ─────────────── settings ───────────────
+const DEFAULTS = {
+  tool: 'pour', baseH: 0.08, toolSize: 0.03, toolStrength: 0.5, pourRate: 0.04, heat: 1.2,
+  pourFrom: 'cup', pourColor: 0, pourPattern: 'stream', autoRefill: true, swipeColor: '#ffffff',
+  cupMode: 'layered', cupLayers: 3, cupVolume: 0.12, dirt: 0.2,
+  K: 40, G: 1, tau: 0.0008, cellRate: 0.3, cellR: 3, Mg: 2, qDiff: 0.04, speed: 12,
+  tiltMax: 0.045, gloss: 0.65, dry: 0, bump: 0.4, light: 125, lace: 0.6, sparkle: 1,
+  baseColor: '#ffffff', boardColor: '#efece6', bgColor: '#2a2b30', shape: '1:1', res: coarse ? 512 : 768,
+  techBase: true, pngScale: 2, recFmt: 'mp4', recFps: 30, mbps: 12,
+  palName: 'Ocean', palette: PALETTES.Ocean.map(e => ({ ...e })),
+};
+let P = { ...DEFAULTS, palette: DEFAULTS.palette.map(e => ({ ...e })) };
+try {
+  const s = JSON.parse(localStorage.getItem(STORE) || 'null');
+  if (s && typeof s === 'object') Object.assign(P, s);
+  if (!Array.isArray(P.palette) || !P.palette.length) P.palette = DEFAULTS.palette.map(e => ({ ...e }));
+} catch (e) { /* ignore */ }
+let saveT = 0;
+function persist() { clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem(STORE, JSON.stringify(P)); } catch (e) { /* full */ } }, 300); }
+
+// ─────────────── GL + sim ───────────────
+const canvas = $('gl');
+const view = $('view');
+let gl = null, sim = null;
+function fatal(msg) { const f = $('fatal'); f.hidden = false; f.textContent = msg; }
+try {
+  gl = canvas.getContext('webgl', { alpha: false, antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: false })
+    || canvas.getContext('experimental-webgl');
+  if (!gl) throw new Error('WebGL is not available in this browser.');
+  sim = new Sim(gl);
+} catch (e) {
+  fatal('Chysis could not start: ' + e.message);
+  throw e;
+}
+if (coarse) sim.undoMax = 2;
+
+function boardSize() {
+  const N = +P.res;
+  if (P.shape === 'round') return { w: N, h: N, round: true };
+  const [a, b] = P.shape.split(':').map(Number);
+  return a >= b ? { w: N, h: Math.round(N * b / a), round: false } : { w: Math.round(N * a / b), h: N, round: false };
+}
+let N = REF, rs = 1;   // long side, and N / REF
+function allocate(keep) {
+  const bs = boardSize();
+  const sameShape = sim.w && (sim.round === bs.round) && Math.abs(sim.w / sim.h - bs.w / bs.h) < 1e-3;
+  sim.setup(bs.w, bs.h, bs.round, keep && sameShape);
+  N = Math.max(bs.w, bs.h); rs = N / REF;
+  fitView();
+  updateUndo();
+}
+
+// physics constants -> per-substep values at this resolution
+const SIM_DT = () => (1 / 720) / rs;              // sim seconds per substep
+function applyPhysics() {
+  const p = sim.p;
+  p.K = P.K; p.G = P.G * rs; p.tau = P.tau; p.Mg = P.Mg * rs;
+  p.cellRate = 0.00015 * P.cellRate * P.cellRate / rs;
+  p.cellR = P.cellR * rs;
+  p.qDiff = Math.min(0.22, P.qDiff * rs);
+  p.qDecay = Math.pow(0.999, 1 / rs);
+}
+
+// ─────────────── view ───────────────
+const V = { scale: 1, cx: 0, cy: 0, cw: 1, ch: 1, dpr: 1 };
+function resizeCanvas() {
+  const r = view.getBoundingClientRect();
+  V.dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.max(2, Math.round(r.width * V.dpr)), h = Math.max(2, Math.round(r.height * V.dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  const first = V.cw <= 1;
+  V.cw = w; V.ch = h;
+  if (first || V.autoFit) fitView();
+}
+function fitView() {
+  if (!sim.w) return;
+  const tabbed = document.body.classList.contains('tabbed');
+  const d = V.dpr;
+  // keep the board clear of the overlays (tool strip, cup gauge)
+  const pad = tabbed ? { l: 8, r: 46, t: 8, b: 60 } : { l: 84, r: 64, t: 18, b: 34 };
+  const aw = Math.max(40, V.cw - (pad.l + pad.r) * d), ah = Math.max(40, V.ch - (pad.t + pad.b) * d);
+  V.scale = Math.max(sim.w / aw, sim.h / ah);
+  const acx = (pad.l * d + V.cw - pad.r * d) / 2, acy = (pad.b * d + V.ch - pad.t * d) / 2;
+  V.cx = sim.w / 2 - (acx - V.cw / 2) * V.scale;
+  V.cy = sim.h / 2 - (acy - V.ch / 2) * V.scale;
+  V.autoFit = true;
+}
+function toSim(clientX, clientY) {
+  const r = canvas.getBoundingClientRect();
+  const px = (clientX - r.left) * V.dpr, py = (r.bottom - clientY) * V.dpr;
+  return [(px - V.cw / 2) * V.scale + V.cx, (py - V.ch / 2) * V.scale + V.cy];
+}
+new ResizeObserver(() => resizeCanvas()).observe(view);
+
+// ─────────────── cup ───────────────
+const cup = new Cup();
+function refill(mode, layersMul = 1, volMul = 1) {
+  cup.build(P.palette, mode || P.cupMode, Math.max(1, Math.round(P.cupLayers * layersMul)), P.cupVolume * volMul);
+  drawCup();
+}
+function entryRGB(i) { const e = P.palette[i] || P.palette[0]; return hexToRgb(e.color); }
+function pickWeighted() {
+  const parts = P.palette.map(e => Math.max(0.05, +e.parts || 1));
+  let r = Math.random() * parts.reduce((a, b) => a + b, 0), i = 0;
+  while (r > parts[i] && i < parts.length - 1) { r -= parts[i]; i++; }
+  return i;
+}
+// a stream source at board coords (x, y in 0..1), volume rate in board coats / sim second
+function streamSource(x, y, rateCoats, dt, idx, width) {
+  const e = P.palette[idx] || P.palette[0];
+  const pxVol = rateCoats * dt * sim.w * sim.h;
+  let R = Math.max(2, 0.012 * N * (width || 1));
+  let peak = pxVol / (0.7 * Math.PI * R * R);
+  const cap = 0.3;
+  if (peak > cap) { R = Math.sqrt(pxVol / (0.7 * Math.PI * cap)); peak = cap; }
+  return { x: x * sim.w, y: y * sim.h, r: R, peak, rgb: hexToRgb(e.color), sil: +e.cells || 0, metal: +e.metal || 0, bury: 0.35 };
+}
+function cupStream(x, y, dt, opts = {}) {
+  const rate = P.pourRate * (opts.rate || 1);
+  let idx;
+  if (opts.single) { if (opts._i == null) opts._i = pickWeighted(); idx = opts._i; }
+  else idx = cup.take(rate * dt, P.dirt);
+  if (idx < 0) return [];
+  return [streamSource(x, y, rate, dt, idx, opts.width)];
+}
+
+// ─────────────── director (scripted pours) ───────────────
+let pendingBase = false;
+const ctx = {
+  rng: Math.random,
+  clear() { sim.clear(); },
+  baseCoat() { if (P.techBase) pendingBase = true; },
+  refill(mode, layersMul, volMul) { refill(mode, layersMul, volMul); },
+  cupStream,
+  cupSeconds(rate) { return cup.remaining() / (P.pourRate * (rate || 1)) + 0.02; },
+  swipeAction(a, b, dur) {
+    return {
+      dur,
+      tick(u, dt) {
+        const x = a[0] + (b[0] - a[0]) * u, y = a[1] + (b[1] - a[1]) * u;
+        const steps = dur / dt;
+        const dx = (b[0] - a[0]) * sim.w / steps, dy = (b[1] - a[1]) * sim.h / steps;
+        const half = 0.62 * sim.w;
+        return { tool: { type: 3, x: x * sim.w, y: y * sim.h, r: half, strength: 0.25, dx, dy }, srcs: swipeCoat(x * sim.w, y * sim.h, dx, dy, half) };
+      },
+    };
+  },
+  blowAction(a, b, dur) {
+    return {
+      dur,
+      tick(u, dt) {
+        const x = a[0] + (b[0] - a[0]) * u, y = a[1] + (b[1] - a[1]) * u;
+        const steps = dur / dt;
+        return { tool: { type: 1, x: x * sim.w, y: y * sim.h, r: 0.07 * N, strength: 0.3, dx: (b[0] - a[0]) * sim.w / steps, dy: (b[1] - a[1]) * sim.h / steps } };
+      },
+    };
+  },
+  stirAction(path, dur) {
+    return {
+      dur,
+      tick(u, dt) {
+        const [x, y] = path(u), du = dt / dur, [x2, y2] = path(Math.min(1, u + du));
+        return { tool: { type: 2, x: x * sim.w, y: y * sim.h, r: 0.02 * N, strength: 1.4, dx: (x2 - x) * sim.w, dy: (y2 - y) * sim.h } };
+      },
+    };
+  },
+};
+// thin coat laid by a swipe blade: 4 discs along the blade
+function swipeCoat(x, y, dx, dy, half) {
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-4) return [];
+  const nx = -dy / len, ny = dx / len;
+  const e = hexToRgb(P.swipeColor);
+  const out = [];
+  const r = half / 2.3;
+  for (let k = 0; k < 4; k++) {
+    const o = (k - 1.5) / 1.5 * half * 0.78;
+    out.push({ x: x + nx * o, y: y + ny * o, r, peak: 0.00012 * (1 + 2 * Math.min(1, len)), rgb: e, sil: 1, metal: 0, bury: 0, opacity: 0.8 });
+  }
+  return out;
+}
+
+const director = {
+  gen: null, act: null, t: 0, name: '',
+  run(gen, name) { this.gen = gen; this.act = null; this.name = name || ''; },
+  stop() { this.gen = null; this.act = null; this.name = ''; },
+  get busy() { return !!(this.gen || this.act); },
+  substep(dt) {
+    let guard = 0;
+    while (!this.act && this.gen && guard++ < 50) {
+      const r = this.gen.next();
+      if (r.done) { this.gen = null; this.name = ''; break; }
+      this.act = r.value; this.t = 0;
+    }
+    if (!this.act) return null;
+    this.t += dt;
+    const u = Math.min(1, this.t / Math.max(1e-6, this.act.dur));
+    const out = this.act.tick(u, dt) || null;
+    if (this.t >= this.act.dur) this.act = null;
+    return out;
+  },
+};
+function runTechnique(name) {
+  const fn = TECHNIQUES[name];
+  if (!fn) return;
+  sim.snapshot(); updateUndo();
+  paused = false; syncPause();
+  director.run(fn(ctx), name);
+  toast(name);
+}
+function* flipAt(x, y) {
+  if (cup.remaining() < P.cupVolume * 0.05) refill();
+  const ph = Math.random() * 6.28;
+  yield pourPath(ctx, (u) => [x + 0.012 * Math.cos(ph + u * 9), y + 0.012 * Math.sin(ph + u * 9)], { rate: 3.2, width: 2.4 });
+}
+
+// ─────────────── input ───────────────
+const pointers = new Map();
+let stroke = null;          // { tool, pos:[x,y] sim px, last:[x,y], start:[x,y], t }
+let gesture = null;         // pinch / pan
+let tiltPad = [0, 0], tiltDev = null, tiltDrag = null;
+let paused = false;
+
+function startStroke(sp) {
+  const tool = P.tool;
+  if (tool === 'flip') {
+    sim.snapshot(); updateUndo();
+    director.run(flipAt(clamp(sp[0] / sim.w, 0, 1), clamp(sp[1] / sim.h, 0, 1)), 'Flip cup');
+    paused = false; syncPause();
+    return;
+  }
+  if (tool !== 'tilt') { sim.snapshot(); updateUndo(); }
+  if (tool === 'pour' && P.pourFrom === 'cup' && cup.remaining() <= 0) {
+    if (P.autoRefill) refill(); else toast('The cup is empty — refill it');
+  }
+  stroke = { tool, pos: sp.slice(), last: sp.slice(), start: sp.slice(), t: 0 };
+  if (paused && tool !== 'tilt') { paused = false; syncPause(); }
+}
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  V.autoFit = false;
+  if (e.pointerType === 'mouse' && e.button !== 0) {
+    gesture = { mode: 'pan', id: e.pointerId, x: e.clientX, y: e.clientY, cx: V.cx, cy: V.cy };
+    return;
+  }
+  if (pointers.size === 2) {
+    stroke = null; tiltDrag = null;
+    const [a, b] = [...pointers.values()];
+    gesture = { mode: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, s0: V.scale, m0: toSim((a.x + b.x) / 2, (a.y + b.y) / 2) };
+    return;
+  }
+  if (pointers.size === 1 && !gesture) startStroke(toSim(e.clientX, e.clientY));
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (gesture && gesture.mode === 'pan') {
+    V.cx = gesture.cx - (e.clientX - gesture.x) * V.dpr * V.scale;
+    V.cy = gesture.cy + (e.clientY - gesture.y) * V.dpr * V.scale;
+    return;
+  }
+  if (gesture && gesture.mode === 'pinch' && pointers.size >= 2) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+    V.scale = clamp(gesture.s0 * gesture.d0 / d, 0.05, 20);
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    const r = canvas.getBoundingClientRect();
+    const px = (mx - r.left) * V.dpr, py = (r.bottom - my) * V.dpr;
+    V.cx = gesture.m0[0] - (px - V.cw / 2) * V.scale;
+    V.cy = gesture.m0[1] - (py - V.ch / 2) * V.scale;
+    return;
+  }
+  if (stroke) stroke.pos = toSim(e.clientX, e.clientY);
+});
+function endPointer(e) {
+  pointers.delete(e.pointerId);
+  if (gesture) { if (pointers.size === 0) gesture = null; return; }
+  if (pointers.size === 0) stroke = null;
+}
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  V.autoFit = false;
+  const before = toSim(e.clientX, e.clientY);
+  V.scale = clamp(V.scale * Math.exp(e.deltaY * 0.0015), 0.05, 20);
+  const after = toSim(e.clientX, e.clientY);
+  V.cx += before[0] - after[0]; V.cy += before[1] - after[1];
+}, { passive: false });
+
+// pattern offsets for the pour tool (board units)
+function patternOffset(t) {
+  switch (P.pourPattern) {
+    case 'ring': return [0.025 * Math.sin(t * Math.PI * 2 * 2.0), 0];
+    case 'spiral': { const r = Math.min(0.16, 0.008 + 0.012 * t), a = t * 4.5; return [r * Math.cos(a), r * Math.sin(a)]; }
+    case 'zigzag': { const tri = 2 * Math.abs(((t * 0.8) % 1) - 0.5) * 2 - 1; return [0.07 * tri, 0.012 * Math.sin(t * 9)]; }
+    default: return [0, 0];
+  }
+}
+
+// ─────────────── frame loop ───────────────
+let lastT = performance.now(), fps = 60, frames = 0, fpsT = lastT;
+let rockOn = false;
+
+function look() {
+  return {
+    gloss: P.gloss, wet: 1 - 0.85 * P.dry, bump: P.bump * (1 - 0.3 * P.dry), light: P.light * Math.PI / 180,
+    lace: P.lace, sparkle: P.sparkle, board: hexToRgb(P.boardColor), bg: hexToRgb(P.bgColor),
+  };
+}
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dtReal = Math.min(0.1, (now - lastT) / 1000); lastT = now;
+  frames++;
+  if (now - fpsT > 500) { fps = frames * 1000 / (now - fpsT); frames = 0; fpsT = now; updateStat(); }
+
+  if (!paused) {
+    simulate(Math.max(1, Math.round(P.speed * rs)));
+    if (director.busy || (stroke && stroke.tool === 'pour')) drawCupThrottled(now);
+  }
+  sim.render(null, V.cw, V.ch, V, look(), false);
+  if (rec.active) recordFrame();
+  if (!director.busy && rockOn) { rockOn = false; $('bRock').classList.remove('on'); }
+}
+
+// n substeps of the simulation (one frame's worth)
+function simulate(n) {
+  {
+    applyPhysics();
+    const dt = SIM_DT();
+    const s0 = stroke ? stroke.last.slice() : null;
+    for (let k = 0; k < n; k++) {
+      let tool = null, srcs = [], tilt = null;
+      if (pendingBase) {
+        srcs.push({ x: sim.w / 2, y: sim.h / 2, r: 2 * N, peak: P.baseH, rgb: hexToRgb(P.baseColor), sil: 0, metal: 0, bury: 1 });
+        pendingBase = false;
+      }
+      const d = director.substep(dt);
+      if (d) {
+        if (d.tool) tool = d.tool;
+        if (d.srcs) srcs.push(...d.srcs);
+        if (d.tilt) tilt = d.tilt;
+        if (!director.busy) { drawCup(); }
+      }
+      if (stroke && s0) {
+        const f = (k + 1) / n;
+        const x = s0[0] + (stroke.pos[0] - s0[0]) * f, y = s0[1] + (stroke.pos[1] - s0[1]) * f;
+        const dx = (stroke.pos[0] - s0[0]) / n, dy = (stroke.pos[1] - s0[1]) / n;
+        stroke.t += dt;
+        const R = P.toolSize * N;
+        switch (stroke.tool) {
+          case 'pour': {
+            const off = patternOffset(stroke.t);
+            const bx = x / sim.w + off[0] * N / sim.w, by = y / sim.h + off[1] * N / sim.h;
+            const width = P.toolSize / 0.03;
+            if (P.pourFrom === 'color') srcs.push(streamSource(bx, by, P.pourRate, dt, clamp(+P.pourColor, 0, P.palette.length - 1), width));
+            else {
+              let s = cupStream(bx, by, dt, { width });
+              if (!s.length && P.autoRefill) { refill(); s = cupStream(bx, by, dt, { width }); }
+              srcs.push(...s);
+            }
+            break;
+          }
+          case 'swipe': tool = { type: 3, x, y, r: R * 2, strength: 0.25, dx, dy }; srcs.push(...swipeCoat(x, y, dx, dy, R * 2)); break;
+          case 'blow': tool = { type: 1, x, y, r: R * 2.2, strength: P.toolStrength * 0.6, dx, dy }; break;
+          case 'torch': tool = { type: 4, x, y, r: R * 1.6, heat: P.heat * (0.4 + P.toolStrength) }; break;
+          case 'stir': tool = { type: 2, x, y, r: R, strength: 0.6 + P.toolStrength * 1.6, dx, dy }; break;
+          case 'tilt': {
+            const tx = (stroke.pos[0] - stroke.start[0]) / (0.25 * N), ty = (stroke.pos[1] - stroke.start[1]) / (0.25 * N);
+            const m = Math.hypot(tx, ty);
+            tilt = m > 1 ? [tx / m, ty / m] : [tx, ty];
+            break;
+          }
+        }
+      }
+      if (!tilt) tilt = tiltDev || tiltPad;
+      sim.p.tilt = [tilt[0] * P.tiltMax, tilt[1] * P.tiltMax];
+      sim.step(tool, srcs.slice(0, 4));
+    }
+    if (stroke) stroke.last = stroke.pos.slice();
+  }
+}
+
+// ─────────────── UI wiring ───────────────
+function toast(msg, ms = 1800) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('on');
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), ms);
+}
+function updateStat() {
+  const busy = director.name ? ' · ' + director.name : '';
+  $('stat').textContent = `${sim.w}×${sim.h} · ${sim.fname} · ${Math.round(fps)} fps${busy}`;
+  // one gentle nudge if this device can't keep up
+  if (!paused && fps < 22 && performance.now() > 8000 && !updateStat.warned) {
+    updateStat.warned = true;
+    toast('Running slowly here — a lower Detail (Look tab) or Flow speed (Paint tab) will help', 5000);
+  }
+}
+function updateUndo() { $('bUndo').disabled = !sim.canUndo(); }
+function syncPause() { $('bPause').textContent = paused ? '▶ Play' : '⏸ Pause'; $('bPause').classList.toggle('on', paused); }
+
+const FMT = {
+  baseH: v => v.toFixed(3), toolSize: v => (v * 100).toFixed(1) + '%', toolStrength: v => v.toFixed(2), pourRate: v => v.toFixed(3),
+  heat: v => v.toFixed(2), cupLayers: v => String(v), cupVolume: v => v.toFixed(3), dirt: v => v.toFixed(2),
+  K: v => String(v), G: v => v.toFixed(2), tau: v => (v * 1000).toFixed(1), cellRate: v => v.toFixed(2), cellR: v => v.toFixed(1),
+  Mg: v => v.toFixed(2), qDiff: v => v.toFixed(3), speed: v => v + '×', tiltMax: v => v.toFixed(3), gloss: v => v.toFixed(2),
+  dry: v => v.toFixed(2), bump: v => v.toFixed(2), light: v => v + '°', lace: v => v.toFixed(2), sparkle: v => v.toFixed(2), mbps: v => String(v),
+};
+function bindSliders() {
+  document.querySelectorAll('input[type=range][data-k]').forEach((inp) => {
+    const k = inp.dataset.k, out = inp.parentElement.querySelector('output');
+    const show = () => { if (out) out.textContent = (FMT[k] || String)(+inp.value); };
+    inp.value = P[k];
+    show();
+    inp.addEventListener('input', () => { P[k] = +inp.value; show(); persist(); });
+  });
+}
+function syncSliders() {
+  document.querySelectorAll('input[type=range][data-k]').forEach((inp) => {
+    const k = inp.dataset.k, out = inp.parentElement.querySelector('output');
+    inp.value = P[k]; if (out) out.textContent = (FMT[k] || String)(+inp.value);
+  });
+}
+function bindSelect(id, key, onChange, num) {
+  const el = $(id);
+  el.value = String(P[key]);
+  el.addEventListener('change', () => { P[key] = num ? +el.value : el.value; persist(); if (onChange) onChange(); });
+}
+function bindColor(id, key) { const el = $(id); el.value = P[key]; el.addEventListener('input', () => { P[key] = el.value; persist(); }); }
+function bindCheck(id, key) { const el = $(id); el.checked = !!P[key]; el.addEventListener('change', () => { P[key] = el.checked; persist(); }); }
+
+const TOOL_NOTES = {
+  pour: 'Drag to pour from the cup. The cup pours its layers in order — watch the gauge. Pattern adds a tree-ring wiggle, spiral or zigzag.',
+  flip: 'Tap where the flipped cup should land: the whole cup is released at once, then tilt or Rock to spread it.',
+  swipe: 'Drag across the paint to swipe a thin coat (swipe colour) over it. The coat carries lots of cell agent, so cells open through it.',
+  blow: 'Drag to blow the paint outward like a hair dryer or straw (Dutch pour).',
+  torch: 'Hold over the paint to heat it: cells pop open and the paint runs a little more freely.',
+  stir: 'Drag to pull the paint along like a stick or string.',
+  tilt: 'Drag to tilt the board while you hold; let go to level it. The Tilt tab has a pad that stays tilted.',
+};
+const TOUCH_HINTS = { pour: 'drag to pour', flip: 'tap to flip the cup', swipe: 'drag to swipe', blow: 'drag to blow', torch: 'hold to heat', stir: 'drag to stir', tilt: 'drag to tilt' };
+function setTool(t) {
+  P.tool = t; persist();
+  document.querySelectorAll('#tools button').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+  $('toolNote').textContent = TOOL_NOTES[t] || '';
+  document.querySelectorAll('[class*="tool-"]').forEach((el) => {
+    const show = [...el.classList].some(c => c === 'tool-' + t);
+    el.style.display = show ? '' : 'none';
+  });
+  $('hint').textContent = coarse
+    ? `${TOUCH_HINTS[t]} · pinch to zoom · two fingers to pan`
+    : `${TOUCH_HINTS[t]} · wheel to zoom · right-drag to pan · keys 1–7 tools, Space pause`;
+}
+
+// palette editor
+function fillPourColor() {
+  const sel = $('pourColor');
+  sel.innerHTML = P.palette.map((e, i) => `<option value="${i}">${i + 1}. ${e.color}</option>`).join('');
+  P.pourColor = clamp(+P.pourColor || 0, 0, P.palette.length - 1);
+  sel.value = String(P.pourColor);
+  sel.style.display = P.pourFrom === 'color' ? '' : 'none';
+}
+function renderPalette() {
+  const list = $('palList');
+  list.innerHTML = '';
+  P.palette.forEach((e, i) => {
+    const row = document.createElement('div');
+    row.className = 'pal';
+    row.innerHTML = `<input type="color" value="${e.color}" title="Colour">
+      <label>parts <input type="range" min="0.25" max="6" step="0.25" value="${e.parts}"></label>
+      <label>cells <input type="range" min="0" max="1" step="0.01" value="${e.cells}"></label>
+      <label>metal <input type="range" min="0" max="1" step="0.01" value="${e.metal}"></label>
+      <button title="Remove this colour">✕</button>`;
+    const [c, parts, cells, metal] = row.querySelectorAll('input');
+    c.addEventListener('input', () => { e.color = c.value; persist(); fillPourColor(); drawCup(); });
+    parts.addEventListener('input', () => { e.parts = +parts.value; persist(); });
+    cells.addEventListener('input', () => { e.cells = +cells.value; persist(); });
+    metal.addEventListener('input', () => { e.metal = +metal.value; persist(); });
+    row.querySelector('button').addEventListener('click', () => {
+      if (P.palette.length <= 1) return;
+      P.palette.splice(i, 1); persist(); renderPalette(); refill();
+    });
+    list.append(row);
+  });
+  fillPourColor();
+}
+function setPalette(pal, name) {
+  P.palette = pal.map(e => ({ color: e.color, parts: e.parts ?? 1, cells: e.cells ?? 0.5, metal: e.metal ?? 0 }));
+  P.palName = name || 'Custom';
+  const sel = $('palSel');
+  if (![...sel.options].some(o => o.value === P.palName)) P.palName = 'Custom';
+  sel.value = P.palName;
+  persist(); renderPalette(); refill();
+}
+
+// cup gauge
+const cupc = $('cupc'), cupx = cupc.getContext('2d');
+let cupDrawT = 0;
+function drawCupThrottled(now) { if (now - cupDrawT > 120) { cupDrawT = now; drawCup(); } }
+function drawCup() {
+  const w = cupc.width, h = cupc.height;
+  cupx.clearRect(0, 0, w, h);
+  cupx.fillStyle = '#0c0d10'; cupx.fillRect(2, 2, w - 4, h - 4);
+  if (cup.total > 0) {
+    let acc = 0, y = h - 2;
+    const scale = (h - 4) / cup.total;
+    for (const s of cup.segs) {
+      const a = Math.max(acc, cup.pos), b = acc + s.v;
+      acc = b;
+      if (b <= a) continue;
+      const hh = (b - a) * scale;
+      const e = P.palette[s.i]; cupx.fillStyle = e ? e.color : '#888';
+      cupx.fillRect(2, y - hh, w - 4, hh + 0.5);
+      y -= hh;
+    }
+  }
+  cupx.strokeStyle = '#6b6f7a'; cupx.lineWidth = 1.5; cupx.strokeRect(1.5, 1.5, w - 3, h - 3);
+}
+
+// tilt pad + device tilt
+function bindTiltPad() {
+  const pad = $('tiltPad'), dot = pad.querySelector('.dot');
+  const show = () => { dot.style.left = (50 + tiltPad[0] * 42) + '%'; dot.style.top = (50 - tiltPad[1] * 42) + '%'; };
+  const set = (e) => {
+    const r = pad.getBoundingClientRect();
+    let x = ((e.clientX - r.left) / r.width - 0.5) / 0.42, y = -((e.clientY - r.top) / r.height - 0.5) / 0.42;
+    const m = Math.hypot(x, y); if (m > 1) { x /= m; y /= m; }
+    tiltPad = [x, y]; show();
+  };
+  let on = false;
+  pad.addEventListener('pointerdown', (e) => { on = true; pad.setPointerCapture(e.pointerId); set(e); if (paused) { paused = false; syncPause(); } });
+  pad.addEventListener('pointermove', (e) => { if (on) set(e); });
+  pad.addEventListener('pointerup', () => { on = false; });
+  pad.addEventListener('pointercancel', () => { on = false; });
+  $('bLevel').addEventListener('click', () => { tiltPad = [0, 0]; show(); });
+  show();
+  bindTiltPad.show = show;
+}
+function onOrient(e) {
+  if (e.beta == null || e.gamma == null) return;
+  let x = clamp(e.gamma / 40, -1, 1), y = clamp(-e.beta / 40, -1, 1);
+  const ang = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * Math.PI / 180;
+  const c = Math.cos(ang), s = Math.sin(ang);
+  const rx = x * c + y * s, ry = -x * s + y * c;
+  const dead = (v) => (Math.abs(v) < 0.06 ? 0 : v);
+  tiltDev = [dead(rx), dead(ry)];
+}
+async function setDeviceTilt(on) {
+  if (on) {
+    try {
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        const r = await DeviceOrientationEvent.requestPermission();
+        if (r !== 'granted') throw new Error('permission denied');
+      }
+      window.addEventListener('deviceorientation', onOrient);
+      toast('Tilt the device to tilt the board');
+    } catch (err) { $('devTilt').checked = false; toast('Device tilt unavailable: ' + err.message); }
+  } else { window.removeEventListener('deviceorientation', onOrient); tiltDev = null; }
+}
+
+// ─────────────── export ───────────────
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+function boardBlob(scale) {
+  const img = sim.exportPixels(scale, look());
+  const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+  c.getContext('2d').putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+  return new Promise((res, rej) => c.toBlob(b => (b ? res(b) : rej(new Error('PNG encode failed'))), 'image/png'));
+}
+async function savePng() {
+  try { const b = await boardBlob(+P.pngScale); download(b, 'chysis.png'); toast('PNG saved'); }
+  catch (e) { toast('PNG failed: ' + e.message); }
+}
+
+// video: the board region of the view, cropped into its own canvas
+const rec = new Recorder(document.createElement('canvas'));
+const recCanvas = rec.canvas, recCtx = recCanvas.getContext('2d');
+let recRect = null, recTimer = 0;
+function boardRectOnCanvas() {
+  const x0 = (0 - V.cx) / V.scale + V.cw / 2, x1 = (sim.w - V.cx) / V.scale + V.cw / 2;
+  const yb = (0 - V.cy) / V.scale + V.ch / 2, yt = (sim.h - V.cy) / V.scale + V.ch / 2;
+  return { sx: x0, sy: V.ch - yt, sw: x1 - x0, sh: yt - yb };
+}
+function recordFrame() {
+  const r = boardRectOnCanvas();
+  recCtx.fillStyle = P.bgColor; recCtx.fillRect(0, 0, recCanvas.width, recCanvas.height);
+  recCtx.drawImage(canvas, r.sx, r.sy, r.sw, r.sh, 0, 0, recCanvas.width, recCanvas.height);
+  rec.onFrame();
+}
+async function toggleRec() {
+  if (rec.active) {
+    clearInterval(recTimer); $('recbadge').hidden = true;
+    ['bRec', 'bRec2'].forEach(id => $(id).classList.remove('recording'));
+    $('bRec').textContent = '● Rec'; $('bRec2').textContent = '● Record';
+    try {
+      const blob = await rec.stop();
+      download(blob, 'chysis.' + (rec.format === 'mp4' ? 'mp4' : 'webm'));
+      toast('Video saved');
+    } catch (e) { toast('Recording failed: ' + e.message, 4000); }
+    return;
+  }
+  const r = boardRectOnCanvas();
+  const k = Math.min(1, 1920 / Math.max(r.sw, r.sh));
+  recCanvas.width = Math.max(2, Math.floor(r.sw * k / 2) * 2);
+  recCanvas.height = Math.max(2, Math.floor(r.sh * k / 2) * 2);
+  recRect = r;
+  recordFrame();
+  try { await rec.start(P.recFmt, +P.recFps, +P.mbps); }
+  catch (e) { toast(e.message, 4000); return; }
+  ['bRec', 'bRec2'].forEach(id => $(id).classList.add('recording'));
+  $('bRec').textContent = '■ Stop'; $('bRec2').textContent = '■ Stop recording';
+  $('recbadge').hidden = false;
+  recTimer = setInterval(() => { const s = Math.floor(rec.elapsed()); $('rectime').textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }, 250);
+}
+function recNote() {
+  const sup = recordingSupport();
+  const how = P.recFmt === 'mp4' ? (sup.mp4 === 'mediarecorder' ? 'native MP4 recorder' : sup.mp4 === 'webcodecs' ? 'H.264 via WebCodecs' : 'not supported in this browser') : (sup.webm ? 'MediaRecorder' : 'not supported in this browser');
+  $('recNote').textContent = `${P.recFmt.toUpperCase()}: ${how}. Records the board as you see it.`;
+}
+
+// palette from an image (k-means in RGB on a small copy)
+async function paletteFromImage(file) {
+  const bmp = await createImageBitmap(file);
+  const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+  const x = c.getContext('2d'); x.drawImage(bmp, 0, 0, 64, 64);
+  const d = x.getImageData(0, 0, 64, 64).data;
+  const px = [];
+  for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128) px.push([d[i], d[i + 1], d[i + 2]]);
+  if (!px.length) throw new Error('no opaque pixels');
+  const k = 5;
+  let cs = Array.from({ length: k }, (_, i) => px[Math.floor((i + 0.5) / k * px.length)].slice());
+  let counts = new Array(k).fill(0);
+  for (let it = 0; it < 10; it++) {
+    const sum = cs.map(() => [0, 0, 0]); counts = new Array(k).fill(0);
+    for (const p of px) {
+      let best = 0, bd = 1e9;
+      for (let j = 0; j < k; j++) { const dd = (p[0] - cs[j][0]) ** 2 + (p[1] - cs[j][1]) ** 2 + (p[2] - cs[j][2]) ** 2; if (dd < bd) { bd = dd; best = j; } }
+      counts[best]++; sum[best][0] += p[0]; sum[best][1] += p[1]; sum[best][2] += p[2];
+    }
+    cs = cs.map((c0, j) => (counts[j] ? sum[j].map(v => v / counts[j]) : c0));
+  }
+  const tot = px.length;
+  const pal = cs.map((c0, j) => ({ c0, n: counts[j] })).filter(o => o.n > 0)
+    .sort((a, b) => (a.c0[0] * 0.3 + a.c0[1] * 0.59 + a.c0[2] * 0.11) - (b.c0[0] * 0.3 + b.c0[1] * 0.59 + b.c0[2] * 0.11))
+    .map((o, i) => ({ color: rgbToHex(o.c0[0] / 255, o.c0[1] / 255, o.c0[2] / 255), parts: clamp(Math.round(o.n / tot * 10 * 4) / 4, 0.5, 5), cells: i === 0 ? 0.3 : 0.65, metal: 0 }));
+  setPalette(pal, 'Custom');
+  toast('Palette pulled from the image');
+}
+
+// ─────────────── buttons ───────────────
+function init() {
+  bindSliders();
+  bindSelect('pourFrom', 'pourFrom', fillPourColor);
+  $('pourColor').addEventListener('change', () => { P.pourColor = +$('pourColor').value; persist(); });
+  bindSelect('pourPattern', 'pourPattern');
+  bindSelect('cupMode', 'cupMode', () => refill());
+  bindSelect('shape', 'shape');
+  bindSelect('res', 'res', null, true);
+  bindSelect('pngScale', 'pngScale', null, true);
+  bindSelect('recFmt', 'recFmt', recNote);
+  bindSelect('recFps', 'recFps', null, true);
+  bindColor('baseColor', 'baseColor'); bindColor('swipeColor', 'swipeColor');
+  bindColor('boardColor', 'boardColor'); bindColor('bgColor', 'bgColor');
+  bindCheck('techBase', 'techBase'); bindCheck('autoRefill', 'autoRefill');
+  document.querySelectorAll('[data-k="cupLayers"],[data-k="cupVolume"]').forEach(el => el.addEventListener('change', () => refill()));
+
+  const palSel = $('palSel');
+  palSel.innerHTML = Object.keys(PALETTES).map(n => `<option>${n}</option>`).join('') + '<option>Custom</option>';
+  palSel.value = PALETTES[P.palName] ? P.palName : 'Custom';
+  palSel.addEventListener('change', () => { if (PALETTES[palSel.value]) setPalette(PALETTES[palSel.value], palSel.value); });
+  $('bPalRand').addEventListener('click', () => setPalette(randomPalette(), 'Custom'));
+  $('bAddColor').addEventListener('click', () => {
+    if (P.palette.length >= 10) { toast('Ten colours is the limit'); return; }
+    P.palette.push({ color: rgbToHex(Math.random(), Math.random(), Math.random()), parts: 1, cells: 0.6, metal: 0 });
+    P.palName = 'Custom'; palSel.value = 'Custom'; persist(); renderPalette(); refill();
+  });
+  $('bPalImg').addEventListener('click', () => $('palFile').click());
+  $('palFile').addEventListener('change', async () => {
+    const f = $('palFile').files[0]; $('palFile').value = '';
+    if (f) { try { await paletteFromImage(f); } catch (e) { toast('Could not read that image: ' + e.message); } }
+  });
+  if (window.SnickerGradients) {
+    const [pick, rnd] = window.SnickerGradients.buttons({
+      title: 'Palette from a gradient',
+      onPick: (rec0) => {
+        const n = Math.max(3, P.palette.length);
+        const pal = [];
+        for (let i = 0; i < n; i++) {
+          const c = window.SnickerGradients.sample(rec0, n === 1 ? 0.5 : i / (n - 1));
+          const old = P.palette[i] || { parts: 1, cells: 0.6, metal: 0 };
+          pal.push({ color: rgbToHex(c[0], c[1], c[2]), parts: old.parts, cells: old.cells, metal: old.metal });
+        }
+        setPalette(pal, 'Custom');
+        toast('Palette from “' + (rec0.name || 'gradient') + '”');
+      },
+    });
+    const lab = document.createElement('label'); lab.textContent = 'Gradient';
+    $('irisRow').append(lab, pick, rnd);
+  } else $('irisRow').remove();
+
+  // techniques
+  const techs = $('techs');
+  for (const name of Object.keys(TECHNIQUES)) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = name;
+    b.addEventListener('click', () => runTechnique(name));
+    techs.append(b);
+  }
+  const surprise = () => {
+    setPalette(randomPalette(), 'Custom');
+    const names = Object.keys(TECHNIQUES);
+    P.light = Math.floor(Math.random() * 360); syncSliders(); persist();
+    runTechnique(names[Math.floor(Math.random() * names.length)]);
+  };
+  $('bSurprise').addEventListener('click', surprise);
+  $('bSurprise2').addEventListener('click', surprise);
+
+  document.querySelectorAll('#tools button').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
+  $('bPause').addEventListener('click', () => { paused = !paused; syncPause(); });
+  $('bUndo').addEventListener('click', doUndo);
+  const clearAll = () => { sim.snapshot(); updateUndo(); director.stop(); sim.clear(); refill(); };
+  $('bClear').addEventListener('click', clearAll);
+  const resetAll = async () => {
+    director.stop(); stroke = null; gesture = null; pointers.clear(); rockOn = false; $('bRock').classList.remove('on');
+    if (rec.active) await toggleRec();
+    P = { ...DEFAULTS, palette: DEFAULTS.palette.map(e => ({ ...e })) };
+    window.chysis.P = P;
+    try { localStorage.removeItem(STORE); } catch (e) { /* ignore */ }
+    tiltPad = [0, 0]; if (bindTiltPad.show) bindTiltPad.show();
+    if ($('devTilt').checked) { $('devTilt').checked = false; setDeviceTilt(false); }
+    pendingBase = false; paused = false; syncPause();
+    applyAllUI();
+    sim.setup(0, 0, false, false);      // drop the old fields (and undo) before re-allocating
+    allocate(false);
+    refill();
+    persist();
+    toast('Everything reset to defaults');
+  };
+  $('bReset').addEventListener('click', resetAll);
+  $('bReset2').addEventListener('click', resetAll);
+  $('bBase').addEventListener('click', () => { sim.snapshot(); updateUndo(); pendingBase = true; paused = false; syncPause(); });
+  $('bBase2').addEventListener('click', () => $('bBase').click());
+  $('bRefill').addEventListener('click', () => { refill(); toast('Cup refilled'); });
+  $('bRefill2').addEventListener('click', () => { refill(); toast('Cup refilled'); });
+  $('bFit').addEventListener('click', fitView);
+  $('bPng').addEventListener('click', savePng); $('bPng2').addEventListener('click', savePng);
+  $('bRec').addEventListener('click', toggleRec); $('bRec2').addEventListener('click', toggleRec);
+  $('bRock').addEventListener('click', () => {
+    if (director.busy) { director.stop(); rockOn = false; $('bRock').classList.remove('on'); return; }
+    director.run((function* () { yield rock(ctx, 7, 1); yield wait(0.1); })(), 'Rock');
+    rockOn = true; $('bRock').classList.add('on'); paused = false; syncPause();
+  });
+  $('devTilt').addEventListener('change', () => setDeviceTilt($('devTilt').checked));
+  $('bApplyRes').addEventListener('click', () => { allocate(true); toast(`Board ${sim.w}×${sim.h}`); });
+
+  $('bSaveSet').addEventListener('click', () => download(new Blob([JSON.stringify({ app: 'Chysis', version: VERSION, settings: P }, null, 2)], { type: 'application/json' }), 'chysis-settings.json'));
+  $('bLoadSet').addEventListener('click', () => $('setFile').click());
+  $('setFile').addEventListener('change', async () => {
+    const f = $('setFile').files[0]; $('setFile').value = '';
+    if (!f) return;
+    try {
+      const j = JSON.parse(await f.text());
+      const s = j.settings || j;
+      for (const k of Object.keys(DEFAULTS)) if (k in s) P[k] = s[k];
+      persist(); applyAllUI(); allocate(true); refill();
+      toast('Settings loaded');
+    } catch (e) { toast('Not a Chysis settings file'); }
+  });
+
+  // shelf
+  if (window.SnickerShelf) {
+    const shelf = window.SnickerShelf.mount({
+      app: 'Chysis', button: $('bShelf'),
+      getImage: () => boardBlob(1),
+      getMeta: () => ({ name: 'chysis.png' }),
+      onImage: (file) => paletteFromImage(file),
+    });
+    $('bShelf2').addEventListener('click', () => shelf.open());
+  } else {
+    $('bShelf').addEventListener('click', () => toast('The shared shelf loads from snicker02.github.io — not reachable right now'));
+    $('bShelf2').addEventListener('click', () => $('bShelf').click());
+  }
+
+  // keyboard
+  window.addEventListener('keydown', (e) => {
+    const tg = e.target;
+    if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'SELECT' || tg.tagName === 'TEXTAREA' || tg.isContentEditable)) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); doUndo(); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const tools = ['pour', 'flip', 'swipe', 'blow', 'torch', 'stir', 'tilt'];
+    if (e.key >= '1' && e.key <= '7') { setTool(tools[+e.key - 1]); return; }
+    switch (e.key.toLowerCase()) {
+      case ' ': e.preventDefault(); paused = !paused; syncPause(); break;
+      case 'c': $('bClear').click(); break;
+      case 'b': $('bBase').click(); break;
+      case 's': $('bSurprise').click(); break;
+      case 'p': savePng(); break;
+      case 'r': $('bRefill').click(); break;
+      case 'f': fitView(); break;
+    }
+  });
+}
+function doUndo() { director.stop(); if (sim.undo()) toast('Undone'); updateUndo(); }
+function applyAllUI() {
+  syncSliders();
+  for (const [id, k] of [['pourFrom', 'pourFrom'], ['pourPattern', 'pourPattern'], ['cupMode', 'cupMode'], ['shape', 'shape'], ['res', 'res'], ['pngScale', 'pngScale'], ['recFmt', 'recFmt'], ['recFps', 'recFps']]) $(id).value = String(P[k]);
+  for (const [id, k] of [['baseColor', 'baseColor'], ['swipeColor', 'swipeColor'], ['boardColor', 'boardColor'], ['bgColor', 'bgColor']]) $(id).value = P[k];
+  $('techBase').checked = !!P.techBase; $('autoRefill').checked = !!P.autoRefill;
+  $('palSel').value = PALETTES[P.palName] ? P.palName : 'Custom';
+  renderPalette(); setTool(P.tool); recNote();
+}
+
+// ─────────────── start ───────────────
+init();
+bindTiltPad();
+const tabs = initTabs(() => { resizeCanvas(); fitView(); });
+void tabs;
+resizeCanvas();
+allocate(false);
+applyAllUI();
+refill();
+syncPause();
+requestAnimationFrame(frame);
+
+// first visit: pour something so the board isn't blank
+if (!localStorage.getItem('chysis.seen')) {
+  try { localStorage.setItem('chysis.seen', '1'); } catch (e) { /* ignore */ }
+  setTimeout(() => runTechnique('Flip cup'), 300);
+}
+
+// hooks for tests / the console
+window.chysis = { sim, P, simulate, simSeconds: (t) => { let k = Math.round(t / SIM_DT()); while (k > 0) { const m = Math.min(k, 64); simulate(m); k -= m; } }, render: () => sim.render(null, V.cw, V.ch, V, look(), false), look, director, cup, runTechnique, setTool, refill, savePng, fitView, VERSION, get paused() { return paused; }, set paused(v) { paused = v; syncPause(); } };
