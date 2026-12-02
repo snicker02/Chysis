@@ -16,10 +16,14 @@ Live: https://snicker02.github.io/Chysis/
 | Swipe | Ribbons of colour, then a thin coat of the swipe colour dragged across; cells open through it |
 | Dutch bloom | A centre pour blown outward into petals |
 | String pull | Stripes of colour, then folded strings laid across them and pulled out by one end |
+| Spin pour | A layered puddle in the middle, then the turntable flings it into spiralling spokes |
+| Pendulum | A cup swinging on a string: decaying Lissajous loops of colour |
+| Colander | The cup poured through a colander: dozens of thin streams at once |
+| Balloon smash | A puddle, then a balloon pressed into it in a few places: big round blooms |
 
 **🎲 Surprise** picks a random palette, light angle and technique.
 
-## Tools (strip on the view, keys 1–8)
+## Tools (strip on the view, keys 1–9)
 
 - **Pour** — drag to pour from the cup (or from one palette colour). Patterns: stream, tree-ring wiggle, spiral, zigzag.
 - **Flip** — tap where the flipped cup lands; the whole cup comes out at once.
@@ -28,11 +32,12 @@ Live: https://snicker02.github.io/Chysis/
 - **Torch** — heat: cells rise and pop open under the flame (more in paint with cell agent), and the paint loosens.
 - **Stir** — a stick dragged through the film.
 - **String** — a real string. Draw it across the paint (loops, zigzags, folds), then drag either end to pull it: the string slides along its own curves (follow-the-leader) and drags the paint with it into feathers and chevrons. It can be dipped in a palette colour to lay a bead of paint as you draw. Esc or *Lift string* removes it.
-- **Tilt** — tilt the board while you hold. The Tilt tab also has a pad that stays tilted, **Rock**, and device-tilt for phones.
+- **Knife** — a palette knife dragged flat through the paint: it scrapes paint along with the blade.
+- **Tilt** — tilt the board while you hold. The Tilt tab also has a pad that stays tilted, **Rock**, device-tilt for phones, and a **turntable** (spin the board to fling paint outward).
 
 ## The cup
 
-Up to ten colours, each with **parts** (how much), **cells** (silicone / cell agent) and **metal** (metallic / pearl). Fill modes: **Layered**, **Dirty** (random order) and **Split**. The gauge on the view shows what is left, next-to-pour at the bottom. Palettes can come from the presets, the 🎲 button, the shared Iris gradient library, an image file, or an image on the shared shelf.
+Up to ten colours, each with **parts** (how much), **cells** (silicone / cell agent), **heavy** (density), **metal** (metallic flakes), **irid.** (iridescent / interference) and **glaze** (transparency). Fill modes: **Layered**, **Dirty** (random order) and **Split**. The gauge on the view shows what is left, next-to-pour at the bottom. Palettes can come from the presets, the 🎲 button, the shared Iris gradient library, an image file, or an image on the shared shelf.
 
 ## How it works
 
@@ -41,7 +46,11 @@ All fields live in floating-point textures (WebGL1, `OES_texture_float` or half-
 - **Thickness** flows by thin-film (lubrication) physics: mobility grows with thickness², self-levelling pulls high paint down, tilt adds a body force, and a Bingham yield makes thin paint stop, so edges hold. The thickness update is a conservative upwind flux, so paint is never created or lost except where it runs off the board.
 - **Colour** is two layers: the surface, which moves faster than the film's mean (1.5× for gravity flow, 2× for surface-tension flow), and the paint lower in the film, which lags. Both are advected with MacCormack correction and a limiter, so pour boundaries stay crisp.
 - **Cells**: silicone-loaded paint nucleates surfactant spots where a different colour lies beneath it, in patches, with heavy-tailed sizes. The surface-tension gradient (Marangoni flow) pushes the top layer outward, opening a circle of the lower colour, while the compressed rim becomes lacing. Surfactant dilutes as the cell stretches, so cells stop growing on their own; the torch makes more of them.
-- **Look**: relief from thickness, a wet gloss that can be dried down, metallic flake, lacing darkness, light angle.
+- **Pigment mixing**: colour is stored as optical density (−ln reflectance), so every blend — advection, pours, cells — mixes subtractively like pigment: blue and yellow make green, complements make browns, red and white make pink. A **glaze** adds its density to the paint beneath (a multiply), so transparent paints tint what they cover.
+- **Density**: each colour has a density (estimated from the pigment, editable). Heavy paint on top of lighter paint slowly sinks (the layers swap), and above all it is where cells open: the lighter paint rises through as a cell while the heavy paint takes its place underneath.
+- **Air bubbles** stirred into the paint rise and pop; late pops in thick paint leave small craters, while the torch pops them cleanly.
+- **Turntable**: spinning adds an outward force that grows with radius, plus a swirl as the board turns under the paint.
+- **Look**: relief from thickness, a wet gloss that can be dried down, lacing, light angle. **Metallic flakes line up with the flow**: the sheen and the flakes are stretched along the colour streaks the flow left behind. **Iridescent** paint carries a thin-film colour that shifts with the light angle and the surface.
 
 Physics constants are tuned at 768 px and rescaled for other detail settings, so a pour looks about the same at any resolution (higher detail is just finer and slower).
 
@@ -102,6 +111,18 @@ sh tests/techs.sh techniques.png 256 12  # every technique, montage
 
 ## Changelog
 
+- **1.2.0** — more real paint:
+  - **density per colour**: heavy over light sinks, and drives where cells open
+  - **subtractive pigment mixing** (optical density)
+  - **metallic flakes aligned with the flow**
+  - **iridescent** paints
+  - **glazes** (transparent paints)
+  - **turntable** spin
+  - **Knife** tool (key 9)
+  - four new techniques: **Spin pour**, **Pendulum**, **Colander** and **Balloon smash**
+  - **air bubbles** that pop, leaving craters when they pop late
+  - new palettes: Opal, Stained glass and Copper patina
+  - saved palettes get sensible densities automatically
 - **1.1.0** — new **String** tool (key 7; Tilt moves to 8). Draw a string on the paint, then drag either end to pull it: it slides along its own path like a real string, dragging the paint into feathers and chevrons. Optional dip colour lays a bead of paint where it lies. The **String pull** technique now uses real strings. The string's velocity is rasterised on the CPU into a half-resolution field each frame (`engine/string.js`), so a long, looping string costs the GPU nothing extra.
 - **1.0.3** — more natural cells. They now open only where silicone-loaded paint has a *different* colour beneath it (the lower paint rising through), come up in patches rather than evenly, and have heavy-tailed sizes (many small, a few large; big seeds push harder). Cells are a surface effect, so they no longer dimple the film into glossy bubbles, and they open more gently. The torch is tuned to raise a crowd of cells instead of one blown-out patch. Default cell push lowered (2 → 1.2). Credit line added.
 - **1.0.2** — the torch now works: heat nucleates cells on its own (more in paint with cell agent) and torched cells open wider; before, it only multiplied the normal cell rate, which is tiny, so it did almost nothing. A ring under the pointer shows each tool's reach (bright while torching). Exports never include the ring.

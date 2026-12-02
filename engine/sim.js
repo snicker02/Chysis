@@ -1,5 +1,21 @@
 // Chysis — GPU paint-pour simulation (WebGL1).
-import { VERT, VEL, STATE, ADV, TOP, BOT, RESAMPLE, COPY, RENDER } from './shaders.js?v=1.1.0';
+import { VERT, VEL, STATE, ADV, TOP, BOT, MAT, RESAMPLE, COPY, RENDER } from './shaders.js?v=1.2.0';
+
+// sRGB colour -> optical density per channel (linear light, OD = -ln R). Mixing OD linearly mixes like
+// pigment (subtractive), not like light.
+export function rgb2od(rgb) {
+  return rgb.map((c) => {
+    const lin = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    return -Math.log(Math.min(0.9995, Math.max(0.004, lin)));
+  });
+}
+// optical density -> sRGB (for tests and readouts)
+export function od2rgb(od) {
+  return od.map((k) => {
+    const R = Math.exp(-Math.max(0, k));
+    return R <= 0.0031308 ? R * 12.92 : 1.055 * Math.pow(R, 1 / 2.4) - 0.055;
+  });
+}
 
 function compile(gl, type, src) {
   const s = gl.createShader(type);
@@ -65,6 +81,10 @@ function pickFloat(gl) {
   return null;
 }
 
+// texture units used by the passes
+const U_S = 0, U_T = 1, U_U = 2, U_V = 3, U_F = 4, U_FH = 5, U_STR = 6, U_K = 7;
+const FIELDS = ['S', 'T', 'U', 'K'];     // the painting (V and X are scratch)
+
 export class Sim {
   constructor(gl) {
     this.gl = gl;
@@ -78,6 +98,7 @@ export class Sim {
     this.pAdv = new Program(gl, vs, ADV);
     this.pTop = new Program(gl, vs, TOP);
     this.pBot = new Program(gl, vs, BOT);
+    this.pMat = new Program(gl, vs, MAT);
     this.pResample = new Program(gl, vs, RESAMPLE);
     this.pCopy = new Program(gl, vs, COPY);
     this.pRender = new Program(gl, vs, RENDER);
@@ -88,6 +109,7 @@ export class Sim {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     this.w = 0; this.h = 0; this.round = false;
     this.F = null;
+    this.Str = null;
     this.undoStack = [];
     this.undoMax = 4;
     this.stepCount = 0;
@@ -95,8 +117,9 @@ export class Sim {
     this.maxRB = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
     this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     this.p = {
-      K: 25, G: 1, tau: 0.0012, Mg: 1.2, tilt: [0, 0],
+      K: 25, G: 1, tau: 0.0012, Mg: 1.2, tilt: [0, 0], spin: [0, 0],
       cellRate: 0.0008, heatRate: 0.004, cellR: 2.2, cellQ: 1.0, qDecay: 0.9985, qDiff: 0.04,
+      sink: 0, pop: 0.002, crater: 0, boardOD: [0, 0, 0],
     };
   }
 
@@ -116,10 +139,14 @@ export class Sim {
     return { t, fb, w, h };
   }
   free(o) { if (!o) return; this.gl.deleteTexture(o.t); this.gl.deleteFramebuffer(o.fb); }
-  fields(w, h) { return { S: [this.tex(w, h), this.tex(w, h)], T: [this.tex(w, h), this.tex(w, h)], U: [this.tex(w, h), this.tex(w, h)], V: this.tex(w, h), X: this.tex(w, h) }; }
+  fields(w, h) {
+    const F = { V: this.tex(w, h), X: this.tex(w, h) };
+    for (const k of FIELDS) F[k] = [this.tex(w, h), this.tex(w, h)];
+    return F;
+  }
   freeFields(F) {
     if (!F) return;
-    for (const k of ['S', 'T', 'U']) F[k].forEach(o => this.free(o));
+    for (const k of FIELDS) F[k].forEach(o => this.free(o));
     this.free(F.V); this.free(F.X);
   }
 
@@ -132,7 +159,7 @@ export class Sim {
     this.makeStringField();
     this.clearUndo();
     if (keep && old) {
-      for (const k of ['S', 'T', 'U']) this.resampleInto(old[k][0], ow, oh, F[k][0]);
+      for (const k of FIELDS) this.resampleInto(old[k][0], ow, oh, F[k][0]);
     } else {
       this.clear();
     }
@@ -157,7 +184,9 @@ export class Sim {
   clear() {
     const gl = this.gl, F = this.F;
     this.patchSeed = Math.floor(Math.random() * 1000);   // new pour, new cell-prone patches
-    for (const o of [...F.S, ...F.T, ...F.U, F.V, F.X]) {
+    const all = [F.V, F.X];
+    for (const k of FIELDS) all.push(...F[k]);
+    for (const o of all) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, o.fb);
       gl.viewport(0, 0, o.w, o.h);
       gl.clearColor(0, 0, 0, 0);
@@ -172,6 +201,7 @@ export class Sim {
     this.freeStringField();
     const sw = Math.ceil(this.w / 2), sh = Math.ceil(this.h / 2);
     const t = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + U_STR);
     gl.bindTexture(gl.TEXTURE_2D, t);
     const data = new Uint8Array(sw * sh * 4);
     for (let i = 0; i < data.length; i += 4) { data[i] = 128; data[i + 1] = 128; }
@@ -185,7 +215,7 @@ export class Sim {
   freeStringField() { if (this.Str) { this.gl.deleteTexture(this.Str.t); this.Str = null; } }
   uploadStringField(data) {
     const gl = this.gl;
-    gl.activeTexture(gl.TEXTURE7);    // a spare unit: don't disturb the passes' bindings
+    gl.activeTexture(gl.TEXTURE0 + U_STR);    // the string's own unit: doesn't disturb the other bindings
     gl.bindTexture(gl.TEXTURE_2D, this.Str.t);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.Str.w, this.Str.h, gl.RGBA, gl.UNSIGNED_BYTE, data);
   }
@@ -194,100 +224,97 @@ export class Sim {
   snapshot() {
     let snap = this.undoStack.length >= this.undoMax ? this.undoStack.shift() : null;
     if (!snap || snap.S.w !== this.w || snap.S.h !== this.h) {
-      if (snap) { this.free(snap.S); this.free(snap.T); this.free(snap.U); }
-      snap = { S: this.tex(this.w, this.h), T: this.tex(this.w, this.h), U: this.tex(this.w, this.h) };
+      if (snap) for (const k of FIELDS) this.free(snap[k]);
+      snap = {};
+      for (const k of FIELDS) snap[k] = this.tex(this.w, this.h);
     }
-    for (const k of ['S', 'T', 'U']) this.copyInto(this.F[k][0], snap[k]);
+    for (const k of FIELDS) this.copyInto(this.F[k][0], snap[k]);
     this.undoStack.push(snap);
   }
   undo() {
     const snap = this.undoStack.pop();
     if (!snap) return false;
-    for (const k of ['S', 'T', 'U']) this.copyInto(snap[k], this.F[k][0]);
-    this.free(snap.S); this.free(snap.T); this.free(snap.U);
+    for (const k of FIELDS) { this.copyInto(snap[k], this.F[k][0]); this.free(snap[k]); }
     return true;
   }
   clearUndo() {
-    for (const s of this.undoStack) { this.free(s.S); this.free(s.T); this.free(s.U); }
+    for (const s of this.undoStack) for (const k of FIELDS) this.free(s[k]);
     this.undoStack = [];
   }
   canUndo() { return this.undoStack.length > 0; }
 
   // ── one substep ──
-  // tool: { x, y, r, strength, dx, dy, type, heat }   sources: up to 4 { x, y, r, peak, rgb:[r,g,b], sil, metal, bury }
+  // tool: { x, y, r, strength, dx, dy, type, heat }
+  // sources: up to 4 { x, y, r, peak, rgb:[r,g,b] (sRGB 0..1), sil, metal, bury, opacity, dens, irid, glaze, bubbles }
   step(tool, sources) {
     const gl = this.gl, F = this.F, p = this.p;
     this.stepCount++;
     const seed = (this.stepCount * 0.61803398875) % 997;
     const grid = Math.max(5, Math.ceil(2 * p.cellR * 2.6 + 2));
-    const srcA = new Float32Array(16), srcC = new Float32Array(16), srcM = new Float32Array(16);
+    const srcA = new Float32Array(16), srcC = new Float32Array(16), srcM = new Float32Array(16), srcN = new Float32Array(16);
     (sources || []).slice(0, 4).forEach((s, i) => {
+      const od = s.od || rgb2od(s.rgb);
       srcA.set([s.x, s.y, s.r, s.peak], i * 4);
-      srcC.set([s.rgb[0], s.rgb[1], s.rgb[2], s.sil || 0], i * 4);
+      srcC.set([od[0], od[1], od[2], s.sil || 0], i * 4);
       srcM.set([s.metal || 0, s.bury == null ? 0.15 : s.bury, s.opacity == null ? 1 : s.opacity, 0], i * 4);
+      srcN.set([s.dens == null ? 0.5 : s.dens, s.irid || 0, s.glaze || 0, s.bubbles || 0], i * 4);
     });
     const t = tool || { type: 0 };
     const gox = Math.random() * grid, goy = Math.random() * grid;
     const setCommon = (prog) => {
       prog.use()
-        .i1('uS', 0).i1('uT', 1).i1('uU', 2).i1('uV', 3).i1('uStr', 6)
+        .i1('uS', U_S).i1('uT', U_T).i1('uU', U_U).i1('uV', U_V).i1('uK', U_K).i1('uStr', U_STR)
         .f2('uRes', this.w, this.h).f2('uPx', 1 / this.w, 1 / this.h)
         .f1('uRound', this.round ? 1 : 0)
-        .f1('uK', p.K).f1('uG', p.G).f1('uTau', p.tau).f1('uMg', p.Mg)
-        .f2('uTilt', p.tilt[0], p.tilt[1])
+        .f1('uK_', p.K).f1('uG', p.G).f1('uTau', p.tau).f1('uMg', p.Mg)
+        .f2('uTilt', p.tilt[0], p.tilt[1]).f2('uSpin', p.spin[0], p.spin[1])
         .f4('uTool', t.x || 0, t.y || 0, t.r || 1, t.strength || 0)
         .f4('uTool2', t.dx || 0, t.dy || 0, t.type || 0, t.heat || 0)
-        .v4('uSrc[0]', srcA).v4('uSrcC[0]', srcC).v4('uSrcM[0]', srcM)
+        .v4('uSrc[0]', srcA).v4('uSrcC[0]', srcC).v4('uSrcM[0]', srcM).v4('uSrcN[0]', srcN)
+        .f3('uBoardOD', p.boardOD[0], p.boardOD[1], p.boardOD[2])
         .f1('uSeed', seed).f1('uCellRate', p.cellRate).f1('uHeatRate', p.heatRate).f1('uCellR', p.cellR).f1('uCellQ', p.cellQ)
         .f1('uCellGrid', grid).f2('uGridOff', gox, goy).f1('uPatchSeed', this.patchSeed)
-        .f1('uQDecay', p.qDecay).f1('uQDiff', p.qDiff);
+        .f1('uQDecay', p.qDecay).f1('uQDiff', p.qDiff)
+        .f1('uSink', p.sink).f1('uPop', p.pop).f1('uCrater', p.crater);
       return prog;
     };
-    const bind = (S, T, U, V) => {
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, S.t);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, T.t);
-      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, U.t);
-      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, V ? V.t : S.t);
+    const bindUnit = (u, o) => { gl.activeTexture(gl.TEXTURE0 + u); gl.bindTexture(gl.TEXTURE_2D, o ? o.t : null); };
+    const bindAll = (V) => {
+      bindUnit(U_S, F.S[0]); bindUnit(U_T, F.T[0]); bindUnit(U_U, F.U[0]); bindUnit(U_K, F.K[0]);
+      bindUnit(U_V, V); bindUnit(U_F, null); bindUnit(U_FH, null);
+      gl.activeTexture(gl.TEXTURE0 + U_STR); gl.bindTexture(gl.TEXTURE_2D, this.Str.t);
     };
     const draw = (dst) => {
       gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fb);
       gl.viewport(0, 0, dst.w, dst.h);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
-    const S0 = F.S[0], T0 = F.T[0], U0 = F.U[0];
-    gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, this.Str.t);
-    // V must not be bound while it is the target
-    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, null);
-    setCommon(this.pVel); bind(S0, T0, U0, null);
-    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, null);
-    draw(F.V);
-    setCommon(this.pState); bind(S0, T0, U0, F.V); draw(F.S[1]);
+    // velocity (V must not be bound while it is the target)
+    setCommon(this.pVel); bindAll(null); draw(F.V);
+    setCommon(this.pState); bindAll(F.V); draw(F.S[1]);
     // colour fields: MacCormack predictor into X, corrector into the back buffer
     const field = (src, w0, w1, prog, dst) => {
-      setCommon(this.pAdv).i1('uF', 4).f2('uW', w0, w1);
-      bind(S0, T0, U0, F.V);
-      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, src.t);
-      gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, null);
+      setCommon(this.pAdv).i1('uF', U_F).f2('uW', w0, w1);
+      bindAll(F.V); bindUnit(U_F, src);
       draw(F.X);
-      setCommon(prog).i1('uF', 4).i1('uFh', 5).f2('uW', w0, w1);
-      bind(S0, T0, U0, F.V);
-      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, src.t);
-      gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, F.X.t);
+      setCommon(prog).i1('uF', U_F).i1('uFh', U_FH).f2('uW', w0, w1);
+      bindAll(F.V); bindUnit(U_F, src); bindUnit(U_FH, F.X);
       draw(dst);
     };
-    field(T0, 1.5, 2.0, this.pTop, F.T[1]);
-    field(U0, 0.55, 0.25, this.pBot, F.U[1]);
-    F.S.reverse(); F.T.reverse(); F.U.reverse();
+    field(F.T[0], 1.5, 2.0, this.pTop, F.T[1]);
+    field(F.U[0], 0.55, 0.25, this.pBot, F.U[1]);
+    setCommon(this.pMat); bindAll(F.V); draw(F.K[1]);
+    for (const k of FIELDS) F[k].reverse();
   }
 
   // ── draw ──
-  // view: { scale (sim px per canvas px), cx, cy }   look: { gloss, bump, light, lace, sparkle, wet, board:[r,g,b], bg:[r,g,b] }
+  // view: { scale (sim px per canvas px), cx, cy }   look: { gloss, bump, light, lace, sparkle, wet, board:[r,g,b], bg:[r,g,b], cursor }
   render(target, cw, ch, view, look, exportMode) {
     const gl = this.gl, F = this.F;
     gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fb : null);
     gl.viewport(0, 0, cw, ch);
-    const pr = this.pRender.use()
-      .i1('uS', 0).i1('uT', 1).i1('uU', 2)
+    this.pRender.use()
+      .i1('uS', 0).i1('uT', 1).i1('uU', 2).i1('uK', 3)
       .f2('uRes', this.w, this.h).f2('uPx', 1 / this.w, 1 / this.h)
       .f1('uRound', this.round ? 1 : 0)
       .f2('uCanvas', cw, ch)
@@ -297,10 +324,10 @@ export class Sim {
       .f1('uLace', look.lace).f1('uSparkle', look.sparkle).f1('uWet', look.wet)
       .f3('uBoard', ...look.board).f3('uBg', ...look.bg)
       .f4('uCursor', ...(look.cursor || [0, 0, 0, 0]));
-    void pr;
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, F.S[0].t);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, F.T[0].t);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, F.U[0].t);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, F.K[0].t);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -312,6 +339,7 @@ export class Sim {
     const k = Math.min(1, lim / Math.max(W, H));
     W = Math.floor(W * k); H = Math.floor(H * k);
     const t = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE4);
     gl.bindTexture(gl.TEXTURE_2D, t);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -330,7 +358,7 @@ export class Sim {
     return { width: W, height: H, data };
   }
 
-  // read the thickness field (for tests / coverage readout) — returns Float32 h per pixel
+  // read a field (for tests / readouts) — Float32 RGBA per pixel, or null if float readback is unsupported
   readField(which = 'S') {
     const gl = this.gl, o = this.F[which][0];
     gl.bindFramebuffer(gl.FRAMEBUFFER, o.fb);

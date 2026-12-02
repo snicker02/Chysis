@@ -1,11 +1,11 @@
 // Chysis — acrylic paint pouring simulator. MIT © 2026 Brad Stefanov (snicker02)
-import { Sim } from './engine/sim.js?v=1.1.0';
-import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait } from './engine/cup.js?v=1.1.0';
-import { Recorder, recordingSupport } from './engine/recorder.js?v=1.1.0';
-import { initTabs } from './ui/tabs.js?v=1.1.0';
-import { PourString, rasterizeString, makeStringField } from './engine/string.js?v=1.1.0';
+import { Sim, rgb2od } from './engine/sim.js?v=1.2.0';
+import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait, normalizeEntry, defaultDensity } from './engine/cup.js?v=1.2.0';
+import { Recorder, recordingSupport } from './engine/recorder.js?v=1.2.0';
+import { initTabs } from './ui/tabs.js?v=1.2.0';
+import { PourString, rasterizeString, makeStringField } from './engine/string.js?v=1.2.0';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const STORE = 'chysis.settings.v1';
 const REF = 768;               // reference resolution: physics constants are tuned here
 const $ = (id) => document.getElementById(id);
@@ -20,17 +20,19 @@ const DEFAULTS = {
   tool: 'pour', baseH: 0.08, toolSize: 0.03, toolStrength: 0.5, pourRate: 0.04, heat: 1.2,
   pourFrom: 'cup', pourColor: 0, pourPattern: 'stream', autoRefill: true, swipeColor: '#ffffff', stringDip: 'none',
   cupMode: 'layered', cupLayers: 3, cupVolume: 0.12, dirt: 0.2,
+  bubbles: 0.3, sink: 0.4, spinSpeed: 0.6,
   K: 40, G: 1, tau: 0.0008, cellRate: 0.3, cellR: 3, Mg: 1.2, qDiff: 0.04, speed: 12,
   tiltMax: 0.045, gloss: 0.65, dry: 0, bump: 0.4, light: 125, lace: 0.6, sparkle: 1,
   baseColor: '#ffffff', boardColor: '#efece6', bgColor: '#2a2b30', shape: '1:1', res: coarse ? 512 : 768,
   techBase: true, pngScale: 2, recFmt: 'mp4', recFps: 30, mbps: 12,
-  palName: 'Ocean', palette: PALETTES.Ocean.map(e => ({ ...e })),
+  palName: 'Ocean', palette: PALETTES.Ocean.map(normalizeEntry),
 };
 let P = { ...DEFAULTS, palette: DEFAULTS.palette.map(e => ({ ...e })) };
 try {
   const s = JSON.parse(localStorage.getItem(STORE) || 'null');
   if (s && typeof s === 'object') Object.assign(P, s);
   if (!Array.isArray(P.palette) || !P.palette.length) P.palette = DEFAULTS.palette.map(e => ({ ...e }));
+  P.palette = P.palette.map(normalizeEntry);       // palettes saved before density / iridescence / glaze existed
 } catch (e) { /* ignore */ }
 let saveT = 0;
 function persist() { clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem(STORE, JSON.stringify(P)); } catch (e) { /* full */ } }, 300); }
@@ -78,6 +80,10 @@ function applyPhysics() {
   p.cellR = P.cellR * rs;
   p.qDiff = Math.min(0.22, P.qDiff * rs);
   p.qDecay = Math.pow(0.999, 1 / rs);
+  p.sink = 0.00035 * P.sink / rs;                  // heavy-over-light layer swap per substep
+  p.pop = 0.002 / rs;                              // air bubbles popping
+  p.crater = 0.00015 * Math.min(1, P.bubbles * 2) / rs;  // late pops leave craters
+  p.boardOD = rgb2od(hexToRgb(P.boardColor));
 }
 
 // ─────────────── view ───────────────
@@ -132,7 +138,11 @@ function streamSource(x, y, rateCoats, dt, idx, width) {
   let peak = pxVol / (0.7 * Math.PI * R * R);
   const cap = 0.3;
   if (peak > cap) { R = Math.sqrt(pxVol / (0.7 * Math.PI * cap)); peak = cap; }
-  return { x: x * sim.w, y: y * sim.h, r: R, peak, rgb: hexToRgb(e.color), sil: +e.cells || 0, metal: +e.metal || 0, bury: 0.35 };
+  return { x: x * sim.w, y: y * sim.h, r: R, peak, ...paintProps(e), bury: 0.35 };
+}
+// what a source carries for a palette colour
+function paintProps(e) {
+  return { rgb: hexToRgb(e.color), sil: +e.cells || 0, metal: +e.metal || 0, dens: e.dens ?? defaultDensity(e), irid: +e.irid || 0, glaze: +e.glaze || 0, bubbles: P.bubbles };
 }
 function cupStream(x, y, dt, opts = {}) {
   const rate = P.pourRate * (opts.rate || 1);
@@ -161,6 +171,33 @@ const ctx = {
         const dx = (b[0] - a[0]) * sim.w / steps, dy = (b[1] - a[1]) * sim.h / steps;
         const half = 0.62 * sim.w;
         return { tool: { type: 3, x: x * sim.w, y: y * sim.h, r: half, strength: 0.25, dx, dy }, srcs: swipeCoat(x * sim.w, y * sim.h, dx, dy, half) };
+      },
+    };
+  },
+  // the cup poured through a colander: many thin streams at once (4 holes per substep, round robin)
+  colanderAction(cx, cy, radius, rate) {
+    const holes = [];
+    const ring = (r, n, ph) => { for (let i = 0; i < n; i++) holes.push([cx + r * Math.cos(ph + i / n * 6.2832), cy + r * Math.sin(ph + i / n * 6.2832)]); };
+    holes.push([cx, cy]); ring(radius * 0.5, 6, 0.3); ring(radius, 12, 0.1);
+    let k = 0;
+    return {
+      dur: cup.remaining() / (P.pourRate * rate) + 0.02,
+      tick(u, dt) {
+        const idx = cup.take(P.pourRate * rate * dt, P.dirt);
+        if (idx < 0) return null;
+        const out = [];
+        for (let j = 0; j < 4; j++) { const h = holes[(k++) % holes.length]; out.push(streamSource(h[0], h[1], P.pourRate * rate / 4, dt, idx, 0.35)); }
+        return { srcs: out };
+      },
+    };
+  },
+  // a balloon pressed into the paint and lifted: pushes the film out from under it
+  balloonAction(x, y, dur) {
+    return {
+      dur,
+      tick(u) {
+        const env = Math.sin(Math.PI * Math.min(1, u * 1.4));
+        return { tool: { type: 7, x: x * sim.w, y: y * sim.h, r: (0.07 + 0.08 * env) * N, strength: 1.4 * env } };
       },
     };
   },
@@ -208,7 +245,7 @@ function swipeCoat(x, y, dx, dy, half) {
   const r = half / 2.3;
   for (let k = 0; k < 4; k++) {
     const o = (k - 1.5) / 1.5 * half * 0.78;
-    out.push({ x: x + nx * o, y: y + ny * o, r, peak: 0.00012 * (1 + 2 * Math.min(1, len)), rgb: e, sil: 1, metal: 0, bury: 0, opacity: 0.8 });
+    out.push({ x: x + nx * o, y: y + ny * o, r, peak: 0.00012 * (1 + 2 * Math.min(1, len)), rgb: e, sil: 1, metal: 0, dens: defaultDensity({ color: P.swipeColor }), bury: 0, opacity: 0.8 });
   }
   return out;
 }
@@ -253,6 +290,7 @@ const pointers = new Map();
 let stroke = null;          // { tool, pos:[x,y] sim px, last:[x,y], start:[x,y], t }
 let gesture = null;         // pinch / pan
 let tiltPad = [0, 0], tiltDev = null, tiltDrag = null;
+let spinOn = false;         // turntable switched on by the user
 let paused = false;
 
 // ─────────────── the string ───────────────
@@ -383,6 +421,7 @@ function toolRadius(t) {
     case 'blow': return R * 2.2;
     case 'torch': return R * 1.6;
     case 'stir': return R;
+    case 'knife': return R * 2.2;
     case 'string': return strR();
     default: return 0;
   }
@@ -463,9 +502,9 @@ function simulate(n) {
     }
     strTarget = null;
     for (let k = 0; k < n; k++) {
-      let tool = null, srcs = [], tilt = null;
+      let tool = null, srcs = [], tilt = null, spinNow = spinOn ? 1 : 0;
       if (pendingBase) {
-        srcs.push({ x: sim.w / 2, y: sim.h / 2, r: 2 * N, peak: P.baseH, rgb: hexToRgb(P.baseColor), sil: 0, metal: 0, bury: 1 });
+        srcs.push({ x: sim.w / 2, y: sim.h / 2, r: 2 * N, peak: P.baseH, rgb: hexToRgb(P.baseColor), sil: 0, metal: 0, dens: defaultDensity({ color: P.baseColor }), bubbles: 0.2 * P.bubbles, bury: 1 });
         pendingBase = false;
       }
       const d = director.substep(dt);
@@ -473,6 +512,7 @@ function simulate(n) {
         if (d.tool) tool = d.tool;
         if (d.srcs) srcs.push(...d.srcs);
         if (d.tilt) tilt = d.tilt;
+        if (d.spin != null) spinNow = d.spin;
         if (!director.busy) { drawCup(); }
       }
       if (stroke && s0) {
@@ -498,13 +538,14 @@ function simulate(n) {
           case 'blow': tool = { type: 1, x, y, r: R * 2.2, strength: P.toolStrength * 0.6, dx, dy }; break;
           case 'torch': tool = { type: 4, x, y, r: R * 1.6, heat: P.heat * (0.4 + P.toolStrength) }; break; // ring radius: toolRadius('torch')
           case 'stir': tool = { type: 2, x, y, r: R, strength: 0.6 + P.toolStrength * 1.6, dx, dy }; break;
+          case 'knife': tool = { type: 6, x, y, r: R * 2.2, strength: 0.6 + P.toolStrength * 0.8, dx, dy }; break;
           case 'string': {
             if (stroke.mode !== 'lay') break;
             stroke.pts.push([x, y]);
             if (P.stringDip !== 'none') {           // a dipped string leaves a thin bead of paint where it lies
               const e = P.palette[clamp(+P.stringDip, 0, P.palette.length - 1)];
               const step = Math.hypot(dx, dy);
-              if (e && step > 1e-3) srcs.push({ x, y, r: strR() * 1.3, peak: Math.min(0.03, 0.0125 * step / (0.5 * strR())), rgb: hexToRgb(e.color), sil: +e.cells || 0, metal: +e.metal || 0, bury: 0.35 });
+              if (e && step > 1e-3) srcs.push({ x, y, r: strR() * 1.3, peak: Math.min(0.03, 0.0125 * step / (0.5 * strR())), ...paintProps(e), bubbles: 0, bury: 0.35 });
             }
             break;
           }
@@ -519,6 +560,9 @@ function simulate(n) {
       if (strTool && !tool) tool = strTool;
       if (!tilt) tilt = tiltDev || tiltPad;
       sim.p.tilt = [tilt[0] * P.tiltMax, tilt[1] * P.tiltMax];
+      // turntable: outward force at the rim, plus a swirl (the board turns under the paint)
+      const sp = spinNow * 0.06 * P.spinSpeed;
+      sim.p.spin = [sp, sp * 0.35];
       sim.step(tool, srcs.slice(0, 4));
     }
     if (stroke) stroke.last = stroke.pos.slice();
@@ -547,6 +591,7 @@ const FMT = {
   heat: v => v.toFixed(2), cupLayers: v => String(v), cupVolume: v => v.toFixed(3), dirt: v => v.toFixed(2),
   K: v => String(v), G: v => v.toFixed(2), tau: v => (v * 1000).toFixed(1), cellRate: v => v.toFixed(2), cellR: v => v.toFixed(1),
   Mg: v => v.toFixed(2), qDiff: v => v.toFixed(3), speed: v => v + '×', tiltMax: v => v.toFixed(3), gloss: v => v.toFixed(2),
+  bubbles: v => v.toFixed(2), sink: v => v.toFixed(2), spinSpeed: v => v.toFixed(2),
   dry: v => v.toFixed(2), bump: v => v.toFixed(2), light: v => v + '°', lace: v => v.toFixed(2), sparkle: v => v.toFixed(2), mbps: v => String(v),
 };
 function bindSliders() {
@@ -580,9 +625,10 @@ const TOOL_NOTES = {
   torch: 'Hold over the paint to heat it: cells rise and pop open under the flame (more in paint with cell agent), and the paint loosens. Heat sets how fierce it is.',
   stir: 'Drag to pull the paint along like a stick or string.',
   tilt: 'Drag to tilt the board while you hold; let go to level it. The Tilt tab has a pad that stays tilted.',
+  knife: 'Drag a palette knife flat through the paint: it scrapes the paint along with the blade, thinning it behind and piling it ahead. Size sets the blade width.',
   string: 'Draw a string across the paint, then drag either end (orange dots) to pull it. The string slides along its own curves and drags the paint with it — loop it, zigzag it, then pull. Size sets its thickness, Strength how much paint it grips. Dip it to lay a bead of colour as you draw.',
 };
-const TOUCH_HINTS = { pour: 'drag to pour', flip: 'tap to flip the cup', swipe: 'drag to swipe', blow: 'drag to blow', torch: 'hold to heat', stir: 'drag to stir', tilt: 'drag to tilt', string: 'draw a string, then drag an end to pull' };
+const TOUCH_HINTS = { pour: 'drag to pour', flip: 'tap to flip the cup', swipe: 'drag to swipe', blow: 'drag to blow', torch: 'hold to heat', stir: 'drag to stir', tilt: 'drag to tilt', string: 'draw a string, then drag an end to pull', knife: 'drag the knife' };
 function setTool(t) {
   P.tool = t; persist();
   document.querySelectorAll('#tools button').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
@@ -598,7 +644,7 @@ function setTool(t) {
   });
   $('hint').textContent = coarse
     ? `${TOUCH_HINTS[t]} · pinch to zoom · two fingers to pan`
-    : `${TOUCH_HINTS[t]} · wheel to zoom · right-drag to pan · keys 1–8 tools, Space pause`;
+    : `${TOUCH_HINTS[t]} · wheel to zoom · right-drag to pan · keys 1–9 tools, Space pause`;
 }
 
 // palette editor
@@ -620,15 +666,22 @@ function renderPalette() {
     const row = document.createElement('div');
     row.className = 'pal';
     row.innerHTML = `<input type="color" value="${e.color}" title="Colour">
-      <label>parts <input type="range" min="0.25" max="6" step="0.25" value="${e.parts}"></label>
-      <label>cells <input type="range" min="0" max="1" step="0.01" value="${e.cells}"></label>
-      <label>metal <input type="range" min="0" max="1" step="0.01" value="${e.metal}"></label>
-      <button title="Remove this colour">✕</button>`;
-    const [c, parts, cells, metal] = row.querySelectorAll('input');
+      <label title="How much of this colour goes in the cup">parts <input type="range" min="0.25" max="6" step="0.25" value="${e.parts}"></label>
+      <label title="Silicone / cell agent">cells <input type="range" min="0" max="1" step="0.01" value="${e.cells}"></label>
+      <label title="Density: heavy paint sinks through lighter paint, and the lighter paint rises through it as cells">heavy <input type="range" min="0" max="1" step="0.01" value="${e.dens}"></label>
+      <button title="Remove this colour">✕</button>
+      <span></span>
+      <label title="Metallic flakes (they line up with the flow)">metal <input type="range" min="0" max="1" step="0.01" value="${e.metal}"></label>
+      <label title="Iridescent / interference: the colour shifts with the light">irid. <input type="range" min="0" max="1" step="0.01" value="${e.irid}"></label>
+      <label title="Glaze: transparent paint that tints what is beneath it">glaze <input type="range" min="0" max="1" step="0.01" value="${e.glaze}"></label>`;
+    const [c, parts, cells, dens, metal, irid, glaze] = row.querySelectorAll('input');
     c.addEventListener('input', () => { e.color = c.value; persist(); fillPourColor(); drawCup(); });
     parts.addEventListener('input', () => { e.parts = +parts.value; persist(); });
     cells.addEventListener('input', () => { e.cells = +cells.value; persist(); });
+    dens.addEventListener('input', () => { e.dens = +dens.value; persist(); });
     metal.addEventListener('input', () => { e.metal = +metal.value; persist(); });
+    irid.addEventListener('input', () => { e.irid = +irid.value; persist(); });
+    glaze.addEventListener('input', () => { e.glaze = +glaze.value; persist(); });
     row.querySelector('button').addEventListener('click', () => {
       if (P.palette.length <= 1) return;
       P.palette.splice(i, 1); persist(); renderPalette(); refill();
@@ -638,7 +691,7 @@ function renderPalette() {
   fillPourColor();
 }
 function setPalette(pal, name) {
-  P.palette = pal.map(e => ({ color: e.color, parts: e.parts ?? 1, cells: e.cells ?? 0.5, metal: e.metal ?? 0 }));
+  P.palette = pal.map(normalizeEntry);
   P.palName = name || 'Custom';
   const sel = $('palSel');
   if (![...sel.options].some(o => o.value === P.palName)) P.palName = 'Custom';
@@ -829,7 +882,7 @@ function init() {
   $('bPalRand').addEventListener('click', () => setPalette(randomPalette(), 'Custom'));
   $('bAddColor').addEventListener('click', () => {
     if (P.palette.length >= 10) { toast('Ten colours is the limit'); return; }
-    P.palette.push({ color: rgbToHex(Math.random(), Math.random(), Math.random()), parts: 1, cells: 0.6, metal: 0 });
+    P.palette.push(normalizeEntry({ color: rgbToHex(Math.random(), Math.random(), Math.random()), parts: 1, cells: 0.6, metal: 0 }));
     P.palName = 'Custom'; palSel.value = 'Custom'; persist(); renderPalette(); refill();
   });
   $('bPalImg').addEventListener('click', () => $('palFile').click());
@@ -846,7 +899,7 @@ function init() {
         for (let i = 0; i < n; i++) {
           const c = window.SnickerGradients.sample(rec0, n === 1 ? 0.5 : i / (n - 1));
           const old = P.palette[i] || { parts: 1, cells: 0.6, metal: 0 };
-          pal.push({ color: rgbToHex(c[0], c[1], c[2]), parts: old.parts, cells: old.cells, metal: old.metal });
+          pal.push({ color: rgbToHex(c[0], c[1], c[2]), parts: old.parts, cells: old.cells, metal: old.metal, irid: old.irid || 0, glaze: old.glaze || 0 });
         }
         setPalette(pal, 'Custom');
         toast('Palette from “' + (rec0.name || 'gradient') + '”');
@@ -888,6 +941,7 @@ function init() {
     tiltPad = [0, 0]; if (bindTiltPad.show) bindTiltPad.show();
     if ($('devTilt').checked) { $('devTilt').checked = false; setDeviceTilt(false); }
     pendingBase = false; paused = false; syncPause();
+    if (spinOn) $('bSpin').click();
     applyAllUI();
     sim.setup(0, 0, false, false);      // drop the old fields (and undo) before re-allocating
     allocate(false);
@@ -910,6 +964,10 @@ function init() {
     rockOn = true; $('bRock').classList.add('on'); paused = false; syncPause();
   });
   $('devTilt').addEventListener('change', () => setDeviceTilt($('devTilt').checked));
+  $('bSpin').addEventListener('click', () => {
+    spinOn = !spinOn; $('bSpin').classList.toggle('on', spinOn); $('bSpin').textContent = spinOn ? '■ Stop turntable' : '⟳ Spin the turntable';
+    if (spinOn && paused) { paused = false; syncPause(); }
+  });
   $('bApplyRes').addEventListener('click', () => { allocate(true); toast(`Board ${sim.w}×${sim.h}`); });
 
   $('bSaveSet').addEventListener('click', () => download(new Blob([JSON.stringify({ app: 'Chysis', version: VERSION, settings: P }, null, 2)], { type: 'application/json' }), 'chysis-settings.json'));
@@ -946,8 +1004,8 @@ function init() {
     if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'SELECT' || tg.tagName === 'TEXTAREA' || tg.isContentEditable)) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); doUndo(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const tools = ['pour', 'flip', 'swipe', 'blow', 'torch', 'stir', 'string', 'tilt'];
-    if (e.key >= '1' && e.key <= '8') { setTool(tools[+e.key - 1]); return; }
+    const tools = ['pour', 'flip', 'swipe', 'blow', 'torch', 'stir', 'string', 'tilt', 'knife'];
+    if (e.key >= '1' && e.key <= '9') { setTool(tools[+e.key - 1]); return; }
     if (e.key === 'Escape' && str.active) { liftString(true); return; }
     switch (e.key.toLowerCase()) {
       case ' ': e.preventDefault(); paused = !paused; syncPause(); break;
