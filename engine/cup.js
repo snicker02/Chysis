@@ -1,4 +1,10 @@
 // Chysis — palettes, the pour cup, and scripted pour techniques.
+//
+// A palette colour: { color, parts, cells, metal, dens, irid, glaze }
+//   parts  how much of it goes in the cup          cells  silicone (cell agent), 0..1
+//   metal  metallic flakes, 0..1                    dens   density, 0..1 (heavy paint sinks through lighter)
+//   irid   iridescent / interference, 0..1          glaze  transparency, 0..1 (tints what is beneath)
+// dens may be left out: defaultDensity() estimates it the way real pigments behave (whites heavy, darks light).
 
 export const PALETTES = {
   'Ocean': [
@@ -13,7 +19,7 @@ export const PALETTES = {
     { color: '#3d1a78', parts: 2, cells: 0.7, metal: 0 },
     { color: '#c2185b', parts: 2, cells: 0.7, metal: 0 },
     { color: '#29b6f6', parts: 1, cells: 0.8, metal: 0 },
-    { color: '#e8e8f0', parts: 1, cells: 0.5, metal: 0.7 },
+    { color: '#e8e8f0', parts: 1, cells: 0.5, metal: 0, irid: 0.8 },
   ],
   'Sunset': [
     { color: '#2b0f3a', parts: 2, cells: 0.3, metal: 0 },
@@ -35,12 +41,33 @@ export const PALETTES = {
     { color: '#d4af37', parts: 2, cells: 0.6, metal: 1 },
     { color: '#5a5a5a', parts: 1, cells: 0.5, metal: 0.4 },
   ],
+  'Opal': [
+    { color: '#10131c', parts: 3, cells: 0.4, metal: 0 },
+    { color: '#e9f1f7', parts: 2, cells: 0.6, metal: 0, irid: 1 },
+    { color: '#7fd1c7', parts: 1, cells: 0.7, metal: 0, irid: 0.6 },
+    { color: '#c9b6ff', parts: 1, cells: 0.7, metal: 0, irid: 0.8 },
+    { color: '#ffffff', parts: 1, cells: 0.4, metal: 0 },
+  ],
+  'Stained glass': [
+    { color: '#ffffff', parts: 3, cells: 0.4, metal: 0 },
+    { color: '#1e88e5', parts: 1, cells: 0.6, metal: 0, glaze: 0.85 },
+    { color: '#e53935', parts: 1, cells: 0.6, metal: 0, glaze: 0.85 },
+    { color: '#fdd835', parts: 1, cells: 0.6, metal: 0, glaze: 0.85 },
+    { color: '#111111', parts: 1, cells: 0.5, metal: 0 },
+  ],
+  'Copper patina': [
+    { color: '#1b2a2f', parts: 3, cells: 0.4, metal: 0 },
+    { color: '#b87333', parts: 2, cells: 0.6, metal: 1 },
+    { color: '#3fa796', parts: 2, cells: 0.7, metal: 0 },
+    { color: '#9fd8c8', parts: 1, cells: 0.7, metal: 0, glaze: 0.5 },
+    { color: '#f2ead8', parts: 1, cells: 0.4, metal: 0 },
+  ],
   'Pastel': [
     { color: '#f8c8dc', parts: 2, cells: 0.7, metal: 0 },
     { color: '#c3e5f9', parts: 2, cells: 0.7, metal: 0 },
     { color: '#fff1b5', parts: 2, cells: 0.7, metal: 0 },
     { color: '#cdb4db', parts: 2, cells: 0.7, metal: 0 },
-    { color: '#ffffff', parts: 2, cells: 0.3, metal: 0.3 },
+    { color: '#ffffff', parts: 2, cells: 0.3, metal: 0, irid: 0.4 },
   ],
   'Forest': [
     { color: '#1b3a2a', parts: 3, cells: 0.4, metal: 0 },
@@ -53,7 +80,7 @@ export const PALETTES = {
     { color: '#1a0500', parts: 2, cells: 0.4, metal: 0 },
     { color: '#ff4500', parts: 2, cells: 0.8, metal: 0 },
     { color: '#ffb300', parts: 2, cells: 0.8, metal: 0.6 },
-    { color: '#00c2a8', parts: 1, cells: 0.9, metal: 0 },
+    { color: '#00c2a8', parts: 1, cells: 0.9, metal: 0, irid: 0.5 },
     { color: '#fff8e7', parts: 1, cells: 0.4, metal: 0 },
   ],
   'Monochrome': [
@@ -78,6 +105,20 @@ function hsl(h, s, l) {
   const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
   return rgbToHex(f(0), f(8), f(4));
 }
+// like real pigments: titanium white and the light opaques are heavy; dark, transparent organics are
+// light; metallic and interference paints (mica flakes in a light binder) sit in the middle
+export function defaultDensity(e) {
+  const [r, g, b] = hexToRgb(e.color);
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const d = 0.22 + 0.58 * lum;
+  return Math.round(((+e.metal || 0) > 0.5 || (+e.irid || 0) > 0.5 ? 0.45 : d) * 100) / 100;
+}
+// fill in the newer per-colour properties for palettes saved before they existed
+export function normalizeEntry(e) {
+  const o = { color: e.color, parts: e.parts ?? 1, cells: e.cells ?? 0.5, metal: e.metal ?? 0, irid: e.irid ?? 0, glaze: e.glaze ?? 0 };
+  o.dens = e.dens ?? defaultDensity(o);
+  return o;
+}
 
 export function randomPalette(rng = Math.random) {
   const n = 4 + Math.floor(rng() * 3);
@@ -88,10 +129,14 @@ export function randomPalette(rng = Math.random) {
   for (let i = 0; i < n; i++) {
     const hue = (base + offs[i % offs.length] + (rng() - 0.5) * 0.04 + 1) % 1;
     const light = i === 0 ? 0.08 + rng() * 0.15 : 0.3 + rng() * 0.45;
-    out.push({ color: hsl(hue, 0.45 + rng() * 0.5, light), parts: 1 + Math.floor(rng() * 3), cells: Math.round((0.3 + rng() * 0.6) * 100) / 100, metal: rng() < 0.18 ? 1 : 0 });
+    const special = rng();
+    out.push({
+      color: hsl(hue, 0.45 + rng() * 0.5, light), parts: 1 + Math.floor(rng() * 3), cells: Math.round((0.3 + rng() * 0.6) * 100) / 100,
+      metal: special < 0.14 ? 1 : 0, irid: special >= 0.14 && special < 0.22 ? 0.8 : 0, glaze: special >= 0.22 && special < 0.3 ? 0.7 : 0,
+    });
   }
   if (rng() < 0.7) out.push({ color: rng() < 0.8 ? '#ffffff' : '#f3ead8', parts: 2, cells: 0.4, metal: 0 });
-  return out;
+  return out.map(normalizeEntry);
 }
 
 // ─────────────── the cup ───────────────
@@ -156,7 +201,7 @@ export class Cup {
 
 // ─────────────── scripted techniques ───────────────
 // A technique is a generator. It may call ctx.* directly (instant steps) and yields actions:
-//   { dur: sim seconds, tick(u, dt) -> { tool, srcs, tilt } }   u = 0..1 progress
+//   { dur: sim seconds, tick(u, dt) -> { tool, srcs, tilt, spin } }   u = 0..1 progress
 // Positions are board coordinates 0..1 (x right, y up).
 export const TECHNIQUES = {
   'Flip cup': flipCup,
@@ -167,6 +212,10 @@ export const TECHNIQUES = {
   'Swipe': swipe,
   'Dutch bloom': dutchBloom,
   'String pull': stringPull,
+  'Spin pour': spinPour,
+  'Pendulum': pendulum,
+  'Colander': colander,
+  'Balloon smash': balloonSmash,
 };
 
 export const wait = (dur) => ({ dur, tick: () => null });
@@ -186,6 +235,11 @@ export function pourPath(ctx, path, opts = {}) {
   const dur = opts.dur || ctx.cupSeconds(opts.rate || 1);
   return { dur, tick(u, dt) { const [x, y] = path(u); return { srcs: ctx.cupStream(x, y, dt, opts) }; } };
 }
+// turntable: spins up, holds, spins down (amp 1 = the Spin speed setting)
+export function spin(ctx, dur, amp = 1) {
+  return { dur, tick(u) { return { spin: amp * Math.min(1, u * 5, (1 - u) * 4) }; } };
+}
+
 function* flipCup(ctx) {
   ctx.clear(); ctx.baseCoat(); ctx.refill('layered');
   const cx = 0.5 + (ctx.rng() - 0.5) * 0.1, cy = 0.5 + (ctx.rng() - 0.5) * 0.1;
@@ -284,4 +338,44 @@ function* stringPull(ctx) {
     ctx.liftString();
   }
   yield wait(3);
+}
+// a layered puddle in the middle, then the turntable flings it into spiralling spokes
+function* spinPour(ctx) {
+  ctx.clear(); ctx.baseCoat(); ctx.refill('layered', 1.5);
+  const ph = ctx.rng() * 6.28;
+  yield pourPath(ctx, (u) => [0.5 + 0.01 * Math.cos(ph + u * 12), 0.5 + 0.01 * Math.sin(ph + u * 12)], { rate: 2.0, width: 1.6 });
+  yield wait(0.4);
+  yield spin(ctx, 4, 1);
+  yield wait(3);
+}
+// a cup swinging on a string over the board: decaying Lissajous loops
+function* pendulum(ctx) {
+  ctx.clear(); ctx.baseCoat(); ctx.refill('split', 1.5);
+  const fx = 5 + Math.floor(ctx.rng() * 3), ratio = 1.25 + ctx.rng() * 0.3, ph = ctx.rng() * 6.28;
+  yield pourPath(ctx, (u) => {
+    const A = 0.34 * (1 - 0.8 * u);
+    return [0.5 + A * Math.sin(Math.PI * 2 * fx * u), 0.5 + A * Math.sin(Math.PI * 2 * fx * ratio * u + ph)];
+  }, { rate: 0.6, width: 0.8 });
+  yield rock(ctx, 4, 0.5);
+  yield wait(3);
+}
+// the cup is poured into a colander held over the board: many thin streams at once
+function* colander(ctx) {
+  ctx.clear(); ctx.baseCoat(); ctx.refill('layered', 1.3);
+  yield ctx.colanderAction(0.5 + (ctx.rng() - 0.5) * 0.06, 0.5 + (ctx.rng() - 0.5) * 0.06, 0.2, 1.2);
+  yield wait(0.5);
+  yield rock(ctx, 4, 0.5);
+  yield wait(3);
+}
+// a puddle, then a balloon pressed into it in a few spots and lifted: big round blooms
+function* balloonSmash(ctx) {
+  ctx.clear(); ctx.baseCoat(); ctx.refill('layered', 1.2, 1.4);
+  yield pourPath(ctx, (u) => [0.5 + 0.02 * Math.cos(u * 15), 0.5 + 0.02 * Math.sin(u * 15)], { rate: 2.2, width: 1.5 });
+  yield wait(0.4);
+  const n = 3 + Math.floor(ctx.rng() * 3), ph = ctx.rng() * 6.28;
+  for (let k = 0; k < n; k++) {
+    const a = ph + k / n * Math.PI * 2, r = k === 0 ? 0 : 0.07 + 0.04 * ctx.rng();
+    yield ctx.balloonAction(0.5 + Math.cos(a) * r, 0.5 + Math.sin(a) * r, 0.8);
+  }
+  yield wait(4);
 }
