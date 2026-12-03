@@ -1,15 +1,18 @@
-# Torch effect: pour, then hold the torch on the board centre for 2 sim-seconds (or not, as a control);
-# count cell pixels (T.a > 0.15) inside the torch circle. usage: torch.py [control]
+# Tool effect on cells: pour, then hold a tool (torch, silicone drops / mist) on the thickest paint for 2 sim-seconds
+# (or not, as a control);
+# count cell pixels (T.a > 0.15) inside the circle. usage: tooltest.py control|torch|drops|mist
 import sys
 from playwright.sync_api import sync_playwright
-control = len(sys.argv) > 1 and sys.argv[1] == 'control'
+mode = sys.argv[1] if len(sys.argv) > 1 else 'torch'
+control = mode == 'control'
+tool = 'silicone' if mode in ('drops', 'mist') else 'torch'
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'])
     pg = b.new_page(viewport={'width': 1000, 'height': 800}); errs = []
     pg.on('pageerror', lambda e: errs.append(str(e)))
     pg.add_init_script("localStorage.setItem('chysis.seen','1'); localStorage.setItem('chysis.settings.v1', JSON.stringify({res:256, cellR:9, Mg:6, qDiff:0.12}));")
     pg.goto('http://localhost:8765/index.html'); pg.wait_for_function('window.chysis')
-    pg.evaluate("window.chysis.paused = true; window.chysis.runTechnique('Dirty puddle'); window.chysis.paused = true; window.chysis.simSeconds(3); window.chysis.director.stop(); window.chysis.setTool('torch')")
+    pg.evaluate("window.chysis.paused = true; window.chysis.runTechnique('Dirty puddle'); window.chysis.paused = true; window.chysis.simSeconds(3); window.chysis.director.stop(); window.chysis.P.silMode = '%s'; window.chysis.setTool('%s')" % ('mist' if mode == 'mist' else 'drops', tool))
     # aim at the thickest paint (the puddle lands at a random spot)
     tgt = pg.evaluate("""(() => { const s = window.chysis.sim, S = s.readField('S'); let b = 0, bi = 0;
       for (let i = 0; i < S.length; i += 4) if (S[i] > b) { b = S[i]; bi = i / 4; } window.__t = [bi % s.w + 0.5, Math.floor(bi / s.w) + 0.5]; return window.__t; })()""")
@@ -24,6 +27,6 @@ with sync_playwright() as p:
     if not control: pg.mouse.up()
     after = pg.evaluate(count)
     pg.evaluate("window.chysis.render()")
-    pg.screenshot(path='/tmp/torch_%s.png' % ('control' if control else 'torch'))
-    print('control' if control else 'torch', 'cell px in circle before', before, 'after', after, errs)
+    pg.screenshot(path='/tmp/tool_%s.png' % mode)
+    print(mode, 'cell px in circle before', before, 'after', after, errs)
     b.close()

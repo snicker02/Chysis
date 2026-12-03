@@ -1,7 +1,7 @@
 // Chysis — GLSL ES 1.00 sources (WebGL1).
 //
 // Fields (all RGBA, float or half-float render targets, NEAREST; bilinear is done by hand):
-//   S  state     r = paint thickness h   g = silicone (cell agent)   b = q, active surfactant   a = air bubbles
+//   S  state     r = paint thickness h   g = silicone (cell agent; above 1 = fresh silicone just dropped on)   b = q, active surfactant   a = air bubbles
 //   T  top       rgb = surface paint as optical density, -ln(reflectance)   a = cell id (lacing)
 //   U  under     rgb = optical density of the paint lower in the film (what a cell reveals)   a = its density
 //   K  material  r = density of the surface paint   g = metallic   b = iridescent   a = glaze (transparency)
@@ -49,6 +49,8 @@ uniform vec2 uGridOff;
 uniform float uPatchSeed;
 uniform float uQDecay, uQDiff;
 uniform float uSink, uPop, uCrater;
+uniform vec4 uSil;      // silicone tool: pos.xy (px), radius (px), amount added this substep
+uniform float uSilSpawn, uSilFade;   // nucleation from fresh silicone; how fast fresh silicone spreads into the paint
 
 const float UMAX = 0.24;
 const float STRING_VMAX = 0.5;
@@ -200,7 +202,7 @@ float inversion(float dTop, float dUnder){ return smoothstep(0.02, 0.25, dTop - 
 // Late-popping air bubbles nucleate small craters the same way.
 void spawn(vec2 p, out float core, out float cid, out float qs){
   core = 0.0; cid = 0.0; qs = 0.0;
-  if (uCellRate <= 0.0 && uCrater <= 0.0 && uTool2.z != 4.0) return;
+  if (uCellRate <= 0.0 && uCrater <= 0.0 && uSilSpawn <= 0.0 && uTool2.z != 4.0) return;
   vec2 pg = p + uGridOff;
   vec2 g = floor(pg / uCellGrid);
   vec3 r = hash33(vec3(g, uSeed));
@@ -220,6 +222,8 @@ void spawn(vec2 p, out float core, out float cid, out float qs){
                           * smoothstep(0.06, 0.35, contrast) * smoothstep(0.3, 0.8, patch) * 2.5 * (0.35 + 1.3 * inv)
               // heat brings up cells on its own (lower layers rise, surface tension drops)
               + uHeatRate * heat * (0.3 + sc.g) * smoothstep(0.03, 0.2, sc.r) * (0.25 + 0.75 * smoothstep(0.03, 0.25, contrast));
+  // fresh silicone (dripped or sprayed on) pops cells right where it lands, patches or not
+  pCell += uSilSpawn * smoothstep(1.0, 1.35, sc.g) * smoothstep(0.03, 0.2, sc.r) * (0.4 + 0.6 * smoothstep(0.03, 0.25, contrast));
   float pCrater = uCrater * sc.a * smoothstep(0.03, 0.2, sc.r) * (1.0 - min(1.0, 2.0 * heat));
   float crater = 0.0;
   if (r.x >= pCell) {
@@ -284,6 +288,13 @@ void main(){
   float qc = tx(uS, p).b;
   float lap = inB(p + EX) * tx(uS, p + EX).b + inB(p - EX) * tx(uS, p - EX).b + inB(p + EY) * tx(uS, p + EY).b + inB(p - EY) * tx(uS, p - EY).b - 4.0 * qc;
   q = clamp((q * clamp(1.0 - 0.5 * div, 0.8, 1.2) + uQDiff * lap) * uQDecay, 0.0, 1.5);
+  // fresh silicone spreads into the paint (relaxes back to ordinary cell agent); the tool adds more
+  if (sil > 1.0) sil = 1.0 + (sil - 1.0) * uSilFade;
+  if (uSil.w > 0.0) {
+    float fs = 1.0 - smoothstep(0.4 * uSil.z, uSil.z, length(p - uSil.xy));
+    sil = min(1.6, sil + uSil.w * fs);
+    if (uSil.w > 0.2) q = min(1.5, q + 0.5 * min(uSil.w, 1.0) * fs * smoothstep(0.03, 0.15, hn));   // a drop lowers the surface tension where it lands (a mist is too fine to)
+  }
   // air bubbles rise and pop: faster in thin paint, very fast under the torch
   bub *= clamp(1.0 - uPop * (0.4 + 1.6 * (1.0 - smoothstep(0.05, 0.5, hn))) - 0.06 * heatAt(p), 0.0, 1.0);
 

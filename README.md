@@ -23,9 +23,16 @@ Live: https://snicker02.github.io/Chysis/
 
 **🎲 Surprise** picks a random palette, light angle and technique.
 
-## Tools (strip on the view, keys 1–9)
+### Pattern pours
 
-- **Pour** — drag to pour from the cup (or from one palette colour). Patterns: stream, tree-ring wiggle, spiral, zigzag.
+Lines and shapes instead of puddles: Stripes, Plaid grid, Waves, Chevrons, Diagonals, Lattice, Star, Heart, Flower, Spiral, Squares, Lissajous, Ribbons, Starburst. How it works:
+- The cup is filled with just what the pattern needs and poured along it at an even line thickness, so every layer of the cup comes out along the way.
+- Size, line width and angle are adjustable.
+- It can start on a clean, base-coated board, and rock the board afterwards to spread it.
+
+## Tools (strip on the view, keys 1–9 and 0)
+
+- **Pour** — drag to pour from the cup (or from one palette colour). Motions: stream, tree-ring wiggle, spiral, zigzag. **Even line** pours by distance moved, like a squeeze bottle, so drawn lines stay even instead of pooling into circles where you slow down.
 - **Flip** — tap where the flipped cup lands; the whole cup comes out at once.
 - **Swipe** — drag a thin, cell-rich coat over the paint.
 - **Blow** — hair dryer / straw: pushes the surface ahead of the nozzle.
@@ -33,6 +40,7 @@ Live: https://snicker02.github.io/Chysis/
 - **Stir** — a stick dragged through the film.
 - **String** — a real string. Draw it across the paint (loops, zigzags, folds), then drag either end to pull it: the string slides along its own curves (follow-the-leader) and drags the paint with it into feathers and chevrons. It can be dipped in a palette colour to lay a bead of paint as you draw. Esc or *Lift string* removes it.
 - **Knife** — a palette knife dragged flat through the paint: it scrapes paint along with the blade.
+- **Silicone** — add silicone straight onto the wet paint. *Drops* drip around the pointer and pop cells where they land; *Mist* sprays a fine layer that raises many small cells. Fresh silicone nucleates cells strongly and fades into the paint over a few seconds.
 - **Tilt** — tilt the board while you hold. The Tilt tab also has a pad that stays tilted, **Rock**, device-tilt for phones, and a **turntable** (spin the board to fling paint outward).
 
 ## The cup
@@ -104,6 +112,8 @@ node tests/string.mjs                    # string: length kept, follow-the-leade
 python3 -m http.server 8765 &            # then, with Playwright + Chrome:
 python3 tests/func.py                    # tools, undo, round board, resize
 python3 tests/stringpull.py              # draw a string with the mouse, pull it, measure the drag
+python3 tests/tooltest.py drops          # cells under a tool vs control (control|torch|drops|mist)
+python3 tests/patterns.py out.png 256    # pour every pattern, montage
 python3 tests/export.py                  # PNG / MP4 / WebM and file names
 python3 tests/shot.py out.png 390 844 'Flip cup' 8 384 touch   # layout screenshots
 sh tests/techs.sh techniques.png 256 12  # every technique, montage
@@ -111,6 +121,7 @@ sh tests/techs.sh techniques.png 256 12  # every technique, montage
 
 ## Changelog
 
+- **1.3.0** — **Silicone** tool (key 0): drops or mist, applied straight onto the wet paint to pop cells where it lands. **Pattern pours**: 14 patterns poured from the cup at an even line thickness. **Even line** option for the Pour tool. Tests: `tests/tooltest.py` (control / torch / silicone drops / mist) replaces `tests/torch.py`; `tests/patterns.py` renders every pattern.
 - **1.2.0** — more real paint:
   - **density per colour**: heavy over light sinks, and drives where cells open
   - **subtractive pigment mixing** (optical density)

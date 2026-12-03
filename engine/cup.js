@@ -379,3 +379,41 @@ function* balloonSmash(ctx) {
   }
   yield wait(4);
 }
+
+// ─────────────── pour patterns ───────────────
+// Each pattern returns strokes (polylines in board units, 0..1, y up). They are poured in order at an even
+// line thickness — the cup's layers change colour along the way — so the paint goes down as lines and
+// shapes instead of round puddles. s = size (fraction of the board), rot = rotation (radians).
+const TAU = Math.PI * 2;
+function curve(n, f) { const out = []; for (let i = 0; i <= n; i++) out.push(f(i / n)); return out; }
+// the part of the line y = dir·x - o (dir ±1) inside the square |x|, |y| <= s
+function diag(o, s, dir) {
+  const x0 = Math.max(-s, o - s), x1 = Math.min(s, o + s);     // |dir·x - o| <= s  <=>  o - s <= x <= o + s (either direction)
+  return [[x0, dir * x0 - o * dir], [x1, dir * x1 - o * dir]];
+}
+function lines(count, f) { const out = []; for (let k = 0; k < count; k++) out.push(f(count === 1 ? 0.5 : k / (count - 1), k)); return out; }
+export const PATTERNS = {
+  'Stripes':     (s) => lines(7, (t, k) => curve(2, (u) => [(u - 0.5) * s * 2, (t - 0.5) * s * 1.6]).map((p, i, a) => (k % 2 ? a[a.length - 1 - i] : p))),
+  'Plaid grid':  (s) => [...lines(5, (t) => curve(2, (u) => [(u - 0.5) * s * 2, (t - 0.5) * s * 1.6])),
+                         ...lines(5, (t) => curve(2, (u) => [(t - 0.5) * s * 1.6, (u - 0.5) * s * 2]))],
+  'Waves':       (s) => lines(6, (t, k) => curve(120, (u) => [(u - 0.5) * s * 2, (t - 0.5) * s * 1.6 + 0.06 * s * Math.sin(u * TAU * 3 + k * 0.6)])),
+  'Chevrons':    (s) => lines(6, (t) => curve(12, (u) => [(u - 0.5) * s * 2, (t - 0.5) * s * 1.6 + 0.08 * s * (2 * Math.abs(((u * 6) % 1) - 0.5) * 2 - 1)])),
+  'Diagonals':   (s) => lines(9, (t) => diag((t - 0.5) * s * 3.2, s, 1)),
+  'Lattice':     (s) => [...lines(7, (t) => diag((t - 0.5) * s * 3.2, s, 1)), ...lines(7, (t) => diag((t - 0.5) * s * 3.2, s, -1))],
+  'Star':        (s) => [curve(5, (u) => { const a = TAU / 4 + u * TAU * 2; return [Math.cos(a) * s, Math.sin(a) * s]; })],
+  'Heart':       (s) => [curve(200, (u) => { const t = u * TAU; return [s * 0.056 * 16 * Math.pow(Math.sin(t), 3), s * 0.056 * (13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t))]; })],
+  'Flower':      (s) => [curve(400, (u) => { const t = u * TAU, r = s * Math.cos(5 * t); return [r * Math.cos(t), r * Math.sin(t)]; })],
+  'Spiral':      (s) => [curve(400, (u) => { const r = s * (0.06 + 0.94 * u), a = u * TAU * 4; return [r * Math.cos(a), r * Math.sin(a)]; })],
+  'Squares':     (s) => lines(4, (t) => { const r = s * (0.25 + 0.75 * t); return [[-r, -r], [r, -r], [r, r], [-r, r], [-r, -r]]; }),
+  'Lissajous':   (s) => [curve(500, (u) => [s * Math.sin(u * TAU * 3 + 0.5), s * Math.sin(u * TAU * 4)])],
+  'Ribbons':     (s) => lines(4, (t, k) => curve(160, (u) => [(u - 0.5) * s * 2, (t - 0.5) * s * 1.4 + 0.18 * s * Math.sin(u * TAU * 1.5 + k * 1.7)])),
+  'Starburst':   (s) => lines(12, (t, k) => { const a = k / 12 * TAU; return [[0, 0], [Math.cos(a) * s, Math.sin(a) * s]]; }),
+};
+// place a pattern on the board: centred, sized and rotated
+export function patternStrokes(name, size = 0.4, rot = 0) {
+  const f = PATTERNS[name];
+  if (!f) return [];
+  const c = Math.cos(rot), sn = Math.sin(rot);
+  const k = (v) => Math.min(0.985, Math.max(0.015, v));
+  return f(size).map((st) => st.map(([x, y]) => [k(0.5 + x * c - y * sn), k(0.5 + x * sn + y * c)]));
+}
