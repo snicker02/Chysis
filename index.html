@@ -7,9 +7,9 @@
 <title>Chysis — acrylic pour simulator</title>
 <meta name="description" content="Chysis — acrylic paint pouring in the browser: flip cups, puddles, tree rings, swipes and Dutch blooms with cells, lacing and metallics.">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="styles.css?v=1.2.0">
+<link rel="stylesheet" href="styles.css?v=1.3.0">
 <meta name="application-name" content="Chysis">
-<script src="snicker-ui.js?v=1.2.0"></script>
+<script src="snicker-ui.js?v=1.3.0"></script>
 <!-- GoatCounter analytics (privacy-friendly, no cookies) -->
 <script data-goatcounter="https://snicker02.goatcounter.com/count"
         async src="//gc.zgo.at/count.js"></script>
@@ -46,6 +46,7 @@
       <button data-tool="string" title="String — draw a string, then drag an end to pull it (7)"><b>🧵</b><span>String</span></button>
       <button data-tool="tilt" title="Tilt the board — drag while holding (8)"><b>⟋</b><span>Tilt</span></button>
       <button data-tool="knife" title="Palette knife — drag the blade flat through the paint (9)"><b>🔪</b><span>Knife</span></button>
+      <button data-tool="silicone" title="Silicone — drip or spray silicone onto the paint to pop cells (0)"><b>💧</b><span>Silicone</span></button>
     </div>
     <div id="cupgauge" title="What is left in the cup (bottom pours first)"><canvas id="cupc" width="28" height="84"></canvas><button id="bRefill" title="Refill the cup (R)">↻</button></div>
     <button id="bFit" class="fit" title="Fit the board in the view (F)">⤢</button>
@@ -61,6 +62,15 @@
       <p class="note">One-tap techniques — each cleans the board, fills the cup from your palette and pours it.</p>
       <div class="grid2" id="techs"></div>
       <button id="bSurprise2" class="wide pri">🎲 Surprise me</button>
+      <h3 class="sub2">Pour a pattern</h3>
+      <p class="note">Lines and shapes instead of puddles: the cup is poured along the pattern at an even line thickness, its layers changing colour as it goes.</p>
+      <div class="row"><label>Pattern</label><select id="patSel"></select></div>
+      <div class="ctl"><label>Pattern size</label><input type="range" data-k="patSize" min="0.15" max="0.48" step="0.01"><output></output></div>
+      <div class="ctl"><label>Line width</label><input type="range" data-k="patWidth" min="0.4" max="3" step="0.05"><output></output></div>
+      <div class="ctl"><label>Angle</label><input type="range" data-k="patAngle" min="0" max="180" step="1"><output></output></div>
+      <label class="chk"><input type="checkbox" id="patFresh" checked> Start on a clean, base-coated board</label>
+      <label class="chk"><input type="checkbox" id="patRock"> Rock the board afterwards</label>
+      <button id="bPattern" class="wide pri">Pour the pattern</button>
       <div class="row"><label>Base colour</label><input type="color" id="baseColor" value="#ffffff"><button id="bBase2">Base coat</button></div>
       <div class="ctl"><label>Base thickness</label><input type="range" data-k="baseH" min="0.02" max="0.25" step="0.005"><output></output></div>
       <label class="chk"><input type="checkbox" id="techBase" checked> Techniques lay a base coat</label>
@@ -75,7 +85,8 @@
         <select id="pourFrom"><option value="cup">The cup (layers)</option><option value="color">One palette colour</option></select>
         <select id="pourColor"></select>
       </div>
-      <div class="row tool-pour"><label>Pattern</label>
+      <label class="chk tool-pour"><input type="checkbox" id="pourEven"> Even line — paint comes out as you move (like a squeeze bottle), so lines don't pool into circles</label>
+      <div class="row tool-pour"><label>Motion</label>
         <select id="pourPattern">
           <option value="stream">Stream</option><option value="ring">Tree ring (wiggle)</option>
           <option value="spiral">Spiral</option><option value="zigzag">Zigzag</option>
@@ -83,6 +94,7 @@
       </div>
       <div class="ctl tool-pour tool-flip"><label>Pour rate</label><input type="range" data-k="pourRate" min="0.005" max="0.2" step="0.001"><output></output></div>
       <div class="ctl tool-torch"><label>Heat</label><input type="range" data-k="heat" min="0.2" max="3" step="0.05"><output></output></div>
+      <div class="row tool-silicone"><label>Silicone</label><select id="silMode"><option value="drops">Drops</option><option value="mist">Mist (spray)</option></select></div>
       <div class="row tool-swipe"><label>Swipe colour</label><input type="color" id="swipeColor" value="#ffffff"></div>
       <div class="row tool-string"><label>String</label><select id="stringDip"></select></div>
       <div class="row tool-string"><button id="bLift" class="wide" title="Lift the string off the board (Esc)">Lift string</button></div>
@@ -166,6 +178,6 @@
 <div id="fatal" class="fatal" hidden></div>
 <script src="https://snicker02.github.io/shared/bridge.js"></script>
 <script src="https://snicker02.github.io/shared/gradients.js"></script>
-<script type="module" src="main.js?v=1.2.0"></script>
+<script type="module" src="main.js?v=1.3.0"></script>
 </body>
 </html>

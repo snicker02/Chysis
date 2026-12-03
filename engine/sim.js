@@ -1,5 +1,5 @@
 // Chysis — GPU paint-pour simulation (WebGL1).
-import { VERT, VEL, STATE, ADV, TOP, BOT, MAT, RESAMPLE, COPY, RENDER } from './shaders.js?v=1.2.0';
+import { VERT, VEL, STATE, ADV, TOP, BOT, MAT, RESAMPLE, COPY, RENDER } from './shaders.js?v=1.3.0';
 
 // sRGB colour -> optical density per channel (linear light, OD = -ln R). Mixing OD linearly mixes like
 // pigment (subtractive), not like light.
@@ -119,7 +119,7 @@ export class Sim {
     this.p = {
       K: 25, G: 1, tau: 0.0012, Mg: 1.2, tilt: [0, 0], spin: [0, 0],
       cellRate: 0.0008, heatRate: 0.004, cellR: 2.2, cellQ: 1.0, qDecay: 0.9985, qDiff: 0.04,
-      sink: 0, pop: 0.002, crater: 0, boardOD: [0, 0, 0],
+      sink: 0, pop: 0.002, crater: 0, boardOD: [0, 0, 0], silSpawn: 0, silFade: 0.997,
     };
   }
 
@@ -244,7 +244,7 @@ export class Sim {
   canUndo() { return this.undoStack.length > 0; }
 
   // ── one substep ──
-  // tool: { x, y, r, strength, dx, dy, type, heat }
+  // tool: { x, y, r, strength, dx, dy, type, heat, sil: [x, y, r, amount] (silicone, optional) }
   // sources: up to 4 { x, y, r, peak, rgb:[r,g,b] (sRGB 0..1), sil, metal, bury, opacity, dens, irid, glaze, bubbles }
   step(tool, sources) {
     const gl = this.gl, F = this.F, p = this.p;
@@ -275,7 +275,8 @@ export class Sim {
         .f1('uSeed', seed).f1('uCellRate', p.cellRate).f1('uHeatRate', p.heatRate).f1('uCellR', p.cellR).f1('uCellQ', p.cellQ)
         .f1('uCellGrid', grid).f2('uGridOff', gox, goy).f1('uPatchSeed', this.patchSeed)
         .f1('uQDecay', p.qDecay).f1('uQDiff', p.qDiff)
-        .f1('uSink', p.sink).f1('uPop', p.pop).f1('uCrater', p.crater);
+        .f1('uSink', p.sink).f1('uPop', p.pop).f1('uCrater', p.crater)
+        .f4('uSil', ...(t.sil || [0, 0, 0, 0])).f1('uSilSpawn', p.silSpawn).f1('uSilFade', p.silFade);
       return prog;
     };
     const bindUnit = (u, o) => { gl.activeTexture(gl.TEXTURE0 + u); gl.bindTexture(gl.TEXTURE_2D, o ? o.t : null); };
