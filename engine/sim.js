@@ -1,5 +1,5 @@
 // Chysis — GPU paint-pour simulation (WebGL1).
-import { VERT, VEL, STATE, ADV, TOP, BOT, MAT, RESAMPLE, COPY, RENDER } from './shaders.js?v=1.3.0';
+import { VERT, VEL, STATE, ADV, TOP, BOT, MAT, RESAMPLE, COPY, RENDER } from './shaders.js?v=2.0.0';
 
 // sRGB colour -> optical density per channel (linear light, OD = -ln R). Mixing OD linearly mixes like
 // pigment (subtractive), not like light.
