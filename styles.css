@@ -64,7 +64,7 @@ input[type=color] { width: 38px; height: 28px; padding: 0; border: 1px solid #33
 
 /* view overlays */
 .toolstrip {
-  position: absolute; left: 10px; top: 10px; display: flex; flex-direction: column; gap: 5px; z-index: 3;
+  position: absolute; right: 10px; top: 10px; display: flex; flex-direction: column; gap: 5px; z-index: 3; max-height: calc(100% - 64px); overflow-y: auto; scrollbar-width: none;
   background: rgba(16, 17, 20, .78); border: 1px solid #2c2f37; border-radius: 10px; padding: 5px;
 }
 .toolstrip button { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 5px 4px; width: 54px; border-radius: 8px; background: #1c1e24; }
@@ -72,7 +72,7 @@ input[type=color] { width: 38px; height: 28px; padding: 0; border: 1px solid #33
 .toolstrip button span { font-size: 10.5px; color: #b5b8c0; }
 .toolstrip button.on span { color: #ffc59e; }
 #cupgauge {
-  position: absolute; right: 10px; top: 10px; z-index: 3; display: flex; flex-direction: column; align-items: center; gap: 4px;
+  position: absolute; right: 84px; top: 10px; z-index: 3; display: flex; flex-direction: column; align-items: center; gap: 4px;
   background: rgba(16, 17, 20, .78); border: 1px solid #2c2f37; border-radius: 10px; padding: 6px;
 }
 #cupc { width: 28px; height: 84px; display: block; --theme-keep: 1; }
@@ -99,7 +99,7 @@ input[type=color] { width: 38px; height: 28px; padding: 0; border: 1px solid #33
 
 /* ── phones: docked view, tabs underneath ── */
 body.tabbed .sub, body.tabbed .stat { display: none; }
-body.tabbed .toolstrip { left: 6px; top: auto; bottom: 6px; right: 46px; flex-direction: row; overflow-x: auto; scrollbar-width: none; padding: 4px; }
+body.tabbed .toolstrip { left: 6px; top: auto; bottom: 6px; right: 46px; max-height: none; flex-direction: row; overflow-x: auto; scrollbar-width: none; padding: 4px; }
 body.tabbed .toolstrip::-webkit-scrollbar { display: none; }
 body.tabbed .toolstrip button { flex: none; width: 48px; padding: 3px; }
 body.tabbed .toolstrip button b { font-size: 15px; }
