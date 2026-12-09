@@ -1,11 +1,10 @@
 // Chysis — acrylic paint pouring simulator. MIT © 2026 Brad Stefanov (snicker02)
-import { Sim, rgb2od } from './engine/sim.js?v=1.3.0';
-import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait, normalizeEntry, defaultDensity, PATTERNS, patternStrokes } from './engine/cup.js?v=1.3.0';
-import { Recorder, recordingSupport } from './engine/recorder.js?v=1.3.0';
-import { initTabs } from './ui/tabs.js?v=1.3.0';
-import { PourString, rasterizeString, makeStringField } from './engine/string.js?v=1.3.0';
+import { Sim, rgb2od } from './engine/sim.js?v=2.0.0';
+import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait, normalizeEntry, defaultDensity, PATTERNS, patternStrokes } from './engine/cup.js?v=2.0.0';
+import { Recorder, recordingSupport } from './engine/recorder.js?v=2.0.0';
+import { PourString, rasterizeString, makeStringField } from './engine/string.js?v=2.0.0';
 
-const VERSION = '1.3.0';
+const VERSION = '2.0.0';
 const STORE = 'chysis.settings.v1';
 const REF = 768;               // reference resolution: physics constants are tuned here
 const $ = (id) => document.getElementById(id);
@@ -661,7 +660,7 @@ function updateStat() {
     toast('Running slowly here — a lower Detail (Look tab) or Flow speed (Paint tab) will help', 5000);
   }
 }
-function updateUndo() { $('bUndo').disabled = !sim.canUndo(); }
+function updateUndo() { $('bUndo').disabled = !sim.canUndo(); if (window.__kit) window.__kit.syncHistory(); }
 function syncPause() { $('bPause').textContent = paused ? '▶ Play' : '⏸ Pause'; $('bPause').classList.toggle('on', paused); }
 
 const FMT = {
@@ -1108,6 +1107,17 @@ function init() {
   });
 }
 function doUndo() { director.stop(); if (sim.undo()) toast('Undone'); updateUndo(); }
+// for the snicker-kit glue (ui/kit-glue.js): board size, a render at a whole-number scale, undo
+window.chysisKit = {
+  size: () => [sim.w, sim.h],
+  render(scale) {
+    const img = sim.exportPixels(scale, { ...look(), cursor: [0, 0, 0, 0] });
+    const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+    c.getContext('2d').putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
+    return c;
+  },
+  undo: doUndo, canUndo: () => sim.canUndo(), fit: () => fitView()
+};
 function applyAllUI() {
   syncSliders();
   for (const [id, k] of [['pourFrom', 'pourFrom'], ['pourPattern', 'pourPattern'], ['cupMode', 'cupMode'], ['shape', 'shape'], ['res', 'res'], ['pngScale', 'pngScale'], ['recFmt', 'recFmt'], ['recFps', 'recFps']]) $(id).value = String(P[k]);
@@ -1122,8 +1132,6 @@ function applyAllUI() {
 // ─────────────── start ───────────────
 init();
 bindTiltPad();
-const tabs = initTabs(() => { resizeCanvas(); fitView(); });
-void tabs;
 resizeCanvas();
 allocate(false);
 applyAllUI();
