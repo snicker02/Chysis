@@ -1,10 +1,10 @@
 // Chysis — acrylic paint pouring simulator. MIT © 2026 Brad Stefanov (snicker02)
-import { Sim, rgb2od } from './engine/sim.js?v=2.0.0';
-import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait, normalizeEntry, defaultDensity, PATTERNS, patternStrokes } from './engine/cup.js?v=2.0.0';
-import { Recorder, recordingSupport } from './engine/recorder.js?v=2.0.0';
-import { PourString, rasterizeString, makeStringField } from './engine/string.js?v=2.0.0';
+import { Sim, rgb2od } from './engine/sim.js?v=2.0.1';
+import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait, normalizeEntry, defaultDensity, PATTERNS, patternStrokes } from './engine/cup.js?v=2.0.1';
+import { Recorder, recordingSupport } from './engine/recorder.js?v=2.0.1';
+import { PourString, rasterizeString, makeStringField } from './engine/string.js?v=2.0.1';
 
-const VERSION = '2.0.0';
+const VERSION = '2.0.1';
 const STORE = 'chysis.settings.v1';
 const REF = 768;               // reference resolution: physics constants are tuned here
 const $ = (id) => document.getElementById(id);
@@ -104,7 +104,7 @@ function fitView() {
   const tabbed = document.body.classList.contains('tabbed');
   const d = V.dpr;
   // keep the board clear of the overlays (tool strip, cup gauge)
-  const pad = tabbed ? { l: 8, r: 46, t: 8, b: 60 } : { l: 84, r: 64, t: 18, b: 34 };
+  const pad = tabbed ? { l: 8, r: 46, t: 8, b: 60 } : { l: 18, r: 136, t: 18, b: 34 };   // tool strip + cup gauge on the right (palettes open on the left)
   const aw = Math.max(40, V.cw - (pad.l + pad.r) * d), ah = Math.max(40, V.ch - (pad.t + pad.b) * d);
   V.scale = Math.max(sim.w / aw, sim.h / ah);
   const acx = (pad.l * d + V.cw - pad.r * d) / 2, acy = (pad.b * d + V.ch - pad.t * d) / 2;
