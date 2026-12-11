@@ -1,10 +1,10 @@
 // Chysis — acrylic paint pouring simulator. MIT © 2026 Brad Stefanov (snicker02)
-import { Sim, rgb2od } from './engine/sim.js?v=2.0.1';
-import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait, normalizeEntry, defaultDensity, PATTERNS, patternStrokes } from './engine/cup.js?v=2.0.1';
-import { Recorder, recordingSupport } from './engine/recorder.js?v=2.0.1';
-import { PourString, rasterizeString, makeStringField } from './engine/string.js?v=2.0.1';
+import { Sim, rgb2od } from './engine/sim.js?v=2.0.2';
+import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait, normalizeEntry, defaultDensity, PATTERNS, patternStrokes } from './engine/cup.js?v=2.0.2';
+import { Recorder, recordingSupport } from './engine/recorder.js?v=2.0.2';
+import { PourString, rasterizeString, makeStringField } from './engine/string.js?v=2.0.2';
 
-const VERSION = '2.0.1';
+const VERSION = '2.0.2';
 const STORE = 'chysis.settings.v1';
 const REF = 768;               // reference resolution: physics constants are tuned here
 const $ = (id) => document.getElementById(id);
@@ -52,6 +52,24 @@ try {
   throw e;
 }
 if (coarse) sim.undoMax = 2;
+
+// GPU context loss (phones reclaim it when the tab is backgrounded). The painting exists only on the GPU,
+// so it is copied to memory whenever the page is hidden; on restore the simulation is rebuilt and the
+// copy put back. If this device can't read float textures back, the board restarts empty.
+let glLost = false;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (!glLost) sim.stash(); }
+  else if (!glLost) sim.dropStash();
+});
+canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); glLost = true; });
+canvas.addEventListener('webglcontextrestored', () => {
+  try {
+    const back = sim.restoreContext();
+    glLost = false;
+    resetString(); updateUndo();
+    toast(back ? 'Graphics restored' : 'Graphics were reset by the browser; the board restarted', 2600);
+  } catch (e) { fatal('Chysis could not restore WebGL: ' + e.message); }
+});
 
 function boardSize() {
   const N = +P.res;
@@ -502,6 +520,7 @@ function look() {
 
 function frame(now) {
   requestAnimationFrame(frame);
+  if (glLost) return;
   const dtReal = Math.min(0.1, (now - lastT) / 1000); lastT = now;
   frames++;
   if (now - fpsT > 500) { fps = frames * 1000 / (now - fpsT); frames = 0; fpsT = now; updateStat(); }
