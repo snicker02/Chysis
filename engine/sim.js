@@ -1,5 +1,5 @@
 // Chysis — GPU paint-pour simulation (WebGL1).
-import { VERT, VEL, STATE, ADV, TOP, BOT, MAT, RESAMPLE, COPY, RENDER } from './shaders.js?v=2.0.1';
+import { VERT, VEL, STATE, ADV, TOP, BOT, MAT, RESAMPLE, COPY, RENDER } from './shaders.js?v=2.0.2';
 
 // sRGB colour -> optical density per channel (linear light, OD = -ln R). Mixing OD linearly mixes like
 // pigment (subtractive), not like light.
@@ -85,6 +85,26 @@ function pickFloat(gl) {
 const U_S = 0, U_T = 1, U_U = 2, U_V = 3, U_F = 4, U_FH = 5, U_STR = 6, U_K = 7;
 const FIELDS = ['S', 'T', 'U', 'K'];     // the painting (V and X are scratch)
 
+// Float32 -> IEEE half bits, for uploading a stashed field into a HALF_FLOAT_OES texture
+const _f32 = new Float32Array(1), _u32 = new Uint32Array(_f32.buffer);
+function toHalf(src) {
+  const out = new Uint16Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    _f32[0] = src[i];
+    const x = _u32[0], sign = (x >>> 16) & 0x8000, e = (x >>> 23) & 0xff, m = x & 0x7fffff;
+    let h;
+    if (e === 0xff) h = sign | 0x7c00 | (m ? 0x200 : 0);
+    else {
+      const ne = e - 127 + 15;
+      if (ne >= 0x1f) h = sign | 0x7c00;
+      else if (ne <= 0) h = ne < -10 ? sign : sign | ((m | 0x800000) >> (14 - ne));
+      else h = sign | (ne << 10) | (m >> 13);
+    }
+    out[i] = h;
+  }
+  return out;
+}
+
 export class Sim {
   constructor(gl) {
     this.gl = gl;
@@ -92,6 +112,26 @@ export class Sim {
     if (!fl) throw new Error('This device cannot render to floating-point textures (WebGL1 OES_texture_float / half_float), which the paint simulation needs.');
     this.ftype = fl.type;
     this.fname = fl.name;
+    this._initGL();
+    this.w = 0; this.h = 0; this.round = false;
+    this.F = null;
+    this.Str = null;
+    this.undoStack = [];
+    this.undoMax = 4;
+    this.stepCount = 0;
+    this.patchSeed = Math.floor(Math.random() * 1000);
+    this.maxRB = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
+    this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    this.p = {
+      K: 25, G: 1, tau: 0.0012, Mg: 1.2, tilt: [0, 0], spin: [0, 0],
+      cellRate: 0.0008, heatRate: 0.004, cellR: 2.2, cellQ: 1.0, qDecay: 0.9985, qDiff: 0.04,
+      sink: 0, pop: 0.002, crater: 0, boardOD: [0, 0, 0], silSpawn: 0, silFade: 0.997,
+    };
+  }
+
+  _initGL() {
+    const gl = this.gl;
+    pickFloat(gl);   // re-enable the float extensions (a restored context starts without them)
     const vs = compile(gl, gl.VERTEX_SHADER, VERT);
     this.pVel = new Program(gl, vs, VEL);
     this.pState = new Program(gl, vs, STATE);
@@ -107,20 +147,38 @@ export class Sim {
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    this.w = 0; this.h = 0; this.round = false;
-    this.F = null;
-    this.Str = null;
-    this.undoStack = [];
-    this.undoMax = 4;
-    this.stepCount = 0;
-    this.patchSeed = Math.floor(Math.random() * 1000);
-    this.maxRB = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
-    this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-    this.p = {
-      K: 25, G: 1, tau: 0.0012, Mg: 1.2, tilt: [0, 0], spin: [0, 0],
-      cellRate: 0.0008, heatRate: 0.004, cellR: 2.2, cellQ: 1.0, qDecay: 0.9985, qDiff: 0.04,
-      sink: 0, pop: 0.002, crater: 0, boardOD: [0, 0, 0], silSpawn: 0, silFade: 0.997,
-    };
+  }
+
+  // ── GPU context loss ──
+  // The painting lives only in GPU textures, so it is copied to the CPU whenever the page is hidden
+  // (phones drop the context while an app is in the background). After a restore every GL object is
+  // rebuilt and the copy, if there is one, is put back. Returns true when the painting came back.
+  stash() {
+    this._stash = null;
+    if (!this.F || this.gl.isContextLost()) return false;
+    const data = {};
+    for (const k of FIELDS) { const d = this.readField(k); if (!d) return false; data[k] = d; }
+    this._stash = { w: this.w, h: this.h, round: this.round, data };
+    return true;
+  }
+  dropStash() { this._stash = null; }
+  restoreContext() {
+    const st = this._stash, w = st ? st.w : this.w, h = st ? st.h : this.h, round = st ? st.round : this.round;
+    this._initGL();
+    this.F = null; this.Str = null; this.undoStack = []; this.w = 0; this.h = 0;
+    this.setup(w, h, round, false);
+    let back = false;
+    if (st && st.w === this.w && st.h === this.h) {
+      const gl = this.gl, half = this.ftype !== gl.FLOAT;
+      for (const k of FIELDS) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.F[k][0].t);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.w, this.h, 0, gl.RGBA, this.ftype, half ? toHalf(st.data[k]) : st.data[k]);
+      }
+      back = gl.getError() === gl.NO_ERROR;
+    }
+    this._stash = null;
+    return back;
   }
 
   tex(w, h) {
