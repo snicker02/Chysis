@@ -121,6 +121,7 @@ sh tests/techs.sh techniques.png 256 12  # every technique, montage
 
 ## Changelog
 
+- **2.0.2** — survives GPU context loss: the painting is copied to memory whenever the page is hidden, and the simulation is rebuilt and the painting put back when the browser restores the context (common on phones after switching apps). Devices that can't read float textures back restart with an empty board.
 - **2.0.1** — the tool strip and the cup gauge move to the right side of the board, so the palettes (which open on the left) no longer cover them.
 - **2.0.0** — Desktop runs on snicker-kit, the shared snicker02 control system loaded from snicker02.github.io: a section rail on the left, each panel section is a floating palette beside the artwork (compact scrub fields, starred settings, search), and a standard top bar (Theme, Open, Export, Undo/Redo, Random, Reset, app buttons, Shelf, Fullscreen, Help). Export saves any width × height or a size preset as PNG, JPG or WebP. Phones use the kit's docked view with tabs, which replaces the app's own phone tabs. The paint list in Cup keeps its own rows; Pause, Clear, Base coat and Rec sit in the top bar, and Undo uses the board's own history.
 - **1.3.0** — **Silicone** tool (key 0): drops or mist, applied straight onto the wet paint to pop cells where it lands. **Pattern pours**: 14 patterns poured from the cup at an even line thickness. **Even line** option for the Pour tool. Tests: `tests/tooltest.py` (control / torch / silicone drops / mist) replaces `tests/torch.py`; `tests/patterns.py` renders every pattern.
