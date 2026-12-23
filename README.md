@@ -4,6 +4,14 @@
 
 Live: https://snicker02.github.io/Chysis/
 
+## Simple, My setup and Full
+
+Three buttons in the top bar decide how much you see. They only hide and show things; your painting stays as it is.
+
+- **Simple** (opens first): **Pours** (all 26 techniques and patterns as pictures, or a clean board), **Colors** (every palette as a picture; the pour runs again in it), **Pour again** (the same pour, a new result), **Surprise me** and **Pause**, with **Reset view** once you've zoomed. Five tools stay beside the board: Pour, Swipe, Blow, Torch and Tilt. If the device can't keep up, the detail goes down by itself. Save, Undo, Theme, Shelf, Fullscreen and Help are above it.
+- **My setup**: your own list. It starts as a copy of Simple; **Add or remove** ticks what you want to see.
+- **Full**: everything. Pour and Cup also have the pictures.
+
 ## Techniques (one tap, Pour tab)
 
 | Technique | What it does |
@@ -97,7 +105,8 @@ engine/
   cup.js        palettes, the cup, scripted techniques
   string.js     the pull string: follow-the-leader rope + velocity-field rasteriser
   recorder.js   WebM / MP4 recording (WebCodecs H.264 + small MP4 muxer)
-ui/kit-glue.js  desktop + phone controls on snicker-kit (shared, from the site root)
+ui/kit-glue.js  desktop + phone controls on snicker-kit (its own copy in kit/) and the three setups
+ui/simple.js    the bar, the galleries of pictures (thumbs/, made by tools/thumbs.py)
 snicker-ui.js   shared themes + export naming (canonical copy from snicker02.github.io)
 tests/          headless checks (shader validation, layouts, exports, physics snapshots)
 ```
@@ -121,6 +130,7 @@ sh tests/techs.sh techniques.png 256 12  # every technique, montage
 
 ## Changelog
 
+- **2.1.0** — **Simple, My setup and Full**: a plain view with a handful of buttons and five tools, one you put together yourself, and everything. New: **Pours** and **Colors** show every technique, pattern and palette as a real poured picture, and **Pour again** repeats a pour with a new result.
 - **2.0.2** — survives GPU context loss: the painting is copied to memory whenever the page is hidden, and the simulation is rebuilt and the painting put back when the browser restores the context (common on phones after switching apps). Devices that can't read float textures back restart with an empty board.
 - **2.0.1** — the tool strip and the cup gauge move to the right side of the board, so the palettes (which open on the left) no longer cover them.
 - **2.0.0** — Desktop runs on snicker-kit, the shared snicker02 control system loaded from snicker02.github.io: a section rail on the left, each panel section is a floating palette beside the artwork (compact scrub fields, starred settings, search), and a standard top bar (Theme, Open, Export, Undo/Redo, Random, Reset, app buttons, Shelf, Fullscreen, Help). Export saves any width × height or a size preset as PNG, JPG or WebP. Phones use the kit's docked view with tabs, which replaces the app's own phone tabs. The paint list in Cup keeps its own rows; Pause, Clear, Base coat and Rec sit in the top bar, and Undo uses the board's own history.

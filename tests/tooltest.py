@@ -10,6 +10,7 @@ with sync_playwright() as p:
     b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'])
     pg = b.new_page(viewport={'width': 1000, 'height': 800}); errs = []
     pg.on('pageerror', lambda e: errs.append(str(e)))
+    pg.route('**/kit/*', lambda r: r.abort())   # the plain panel: these tests press its buttons
     pg.add_init_script("localStorage.setItem('chysis.seen','1'); localStorage.setItem('chysis.settings.v1', JSON.stringify({res:256, cellR:9, Mg:6, qDiff:0.12}));")
     pg.goto('http://localhost:8765/index.html'); pg.wait_for_function('window.chysis')
     pg.evaluate("window.chysis.paused = true; window.chysis.runTechnique('Dirty puddle'); window.chysis.paused = true; window.chysis.simSeconds(3); window.chysis.director.stop(); window.chysis.P.silMode = '%s'; window.chysis.setTool('%s')" % ('mist' if mode == 'mist' else 'drops', tool))

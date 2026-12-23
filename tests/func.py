@@ -7,6 +7,7 @@ with sync_playwright() as p:
     errs = []
     pg.on('pageerror', lambda e: errs.append('PAGEERROR: ' + str(e)))
     pg.on('console', lambda m: errs.append(m.text) if m.type == 'error' and 'Failed to load resource' not in m.text else None)
+    pg.route('**/kit/*', lambda r: r.abort())   # the plain panel: these tests press its buttons
     pg.add_init_script("localStorage.setItem('chysis.seen','1'); localStorage.setItem('chysis.settings.v1', JSON.stringify({res:256}));")
     pg.goto('http://localhost:8765/index.html'); pg.wait_for_function('window.chysis')
     vol = "(() => { const f = window.chysis.sim.readField('S'); let s = 0; for (let i = 0; i < f.length; i += 4) s += f[i]; return +(s / (f.length/4)).toFixed(5); })()"

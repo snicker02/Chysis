@@ -7,6 +7,7 @@ with sync_playwright() as p:
     b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'])
     pg = b.new_page(viewport={'width': 900, 'height': 700})
     s = dict(res=res); s.update(ov)
+    pg.route('**/kit/*', lambda r: r.abort())   # the plain panel: these tests press its buttons
     pg.add_init_script("localStorage.setItem('chysis.seen','1'); localStorage.setItem('chysis.settings.v1', JSON.stringify(%s));" % json.dumps(s))
     pg.goto('http://localhost:8765/index.html'); pg.wait_for_function('window.chysis')
     pg.evaluate("window.chysis.paused = true; window.chysis.runTechnique(%s); window.chysis.paused = true" % json.dumps(tech))
