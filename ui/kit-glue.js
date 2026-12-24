@@ -1,4 +1,4 @@
-/* Chysis on snicker-kit, the shared snicker02 desktop controls (loaded from the site root). Each panel section
+/* Chysis on snicker-kit, the shared snicker02 desktop controls (its own copy in kit/, with the Simple / My setup / Full setups). Each panel section
    becomes a kit section (a floating palette on desktop, a tab on phones); the kit turns its sliders, toggles, lists
    and colours into compact fields that drive the original inputs, so main.js keeps working as it is.
    MIT License, Copyright (c) 2026 Brad Stefanov (snicker02) */
@@ -39,12 +39,51 @@ function start() {
   const fileSec = document.querySelector('.sec[data-sec="file"]');
   fileSec.querySelector('h2').textContent = 'Video & settings';
   fileSec.append(document.querySelector('#panel > .credit'));
+  // what Simple and My setup show: every control keeps its own name, and the buttons and lists get one here
+  document.querySelectorAll('#panel input, #panel select').forEach((n) => { if (n.dataset.k || n.id) n.dataset.lv = n.dataset.k || n.id; });
+  const G = C.pic, B = G.btn, on = 'On the board', TOOLS = 'Tools', TOP = 'Top bar';
+  const row = (...bs) => { const d = document.createElement('div'); d.className = 'row'; for (const [t, fn] of bs) { const b = document.createElement('button'); b.type = 'button'; b.className = 'wide'; b.textContent = t; b.addEventListener('click', fn); d.append(b); } return d; };
+  const item = (n, id, label) => { if (n) { n.dataset.item = id; n.dataset.itemLabel = label; } };
+  const pr = row(['Pours as pictures…', () => G.pours.open()]), cr = row(['Colors as pictures…', () => G.colors.open()]);
+  $('techs').before(pr); $('palList').before(cr);
+  item(pr, 'pours.pictures', 'Pours as pictures'); item(cr, 'colors.pictures', 'Colors as pictures');
+  item($('techs'), 'pour.techs', 'Techniques'); item($('bSurprise2'), 'pour.surprise', 'Surprise me'); item($('bPattern'), 'pour.pattern', 'Pour the pattern'); item($('bBase2').closest('.row'), 'pour.base', 'Base coat');
+  item($('toolNote'), 'tool.note', 'About the tool'); item($('bLift').closest('.row'), 'tool.lift', 'Lift string');
+  item($('bPalRand').closest('.row'), 'cup.random', 'Random palette'); item($('irisRow'), 'cup.iris', 'Iris gradients'); item($('palList'), 'cup.list', 'The paints'); item($('bAddColor').closest('.row'), 'cup.add', 'Add a color, from an image'); item($('bRefill2'), 'cup.refill', 'Refill cup');
+  item($('tiltPad'), 'tilt.pad', 'Tilt pad'); item($('bLevel').closest('.row'), 'tilt.rock', 'Level, Rock'); item($('bSpin').closest('.row'), 'tilt.spin', 'Turntable');
+  item($('bApplyRes').closest('.row'), 'look.apply', 'Apply shape and detail'); item($('bRec2').closest('.row'), 'rec.go', 'Record'); item($('recNote'), 'rec.note', 'About recording'); item($('bSaveSet').closest('.row'), 'set.file', 'Save and load settings');
+  document.querySelectorAll('#panel h3.sub2').forEach((n) => { n.dataset.with = 'patSel patSize patWidth patAngle patFresh patRock pour.pattern'; });
+  const toolItems = [...document.querySelectorAll('#tools button')].map((b) => ({ id: 'tool.' + b.dataset.tool, label: b.querySelector('span').textContent, group: TOOLS, tip: b.title.replace(/ \(\d\)$/, ''), els: [b] }));
+  const levels = {
+    simple: ['top.undo', 'top.export', 'bar.pours', 'bar.colors', 'bar.again', 'bar.surprise', 'bar.play', 'bar.view', 'tool.pour', 'tool.swipe', 'tool.blow', 'tool.torch', 'tool.tilt'],
+    labels: { export: 'Save' },
+    save: async () => {
+      const z = C.size(), s = Math.min(4, 3072 / Math.max(z[0], z[1])); kit.toast('Saving…'); await new Promise((r) => setTimeout(r, 40));
+      try { const c = C.render(s); await skSave(c, { ext: 'png', mime: 'image/png' }, 'chysis'); kit.toast('Saved ' + c.width + ' × ' + c.height); } catch (e) { kit.toast('Saving did not work: ' + e.message); }
+    },
+    items: [
+      { id: 'bar.pours', label: 'Pours', group: on, tip: 'Every pour as a picture', els: [B.pours] },
+      { id: 'bar.colors', label: 'Colors', group: on, tip: 'Palettes as pictures', els: [B.colors] },
+      { id: 'bar.again', label: 'Pour again', group: on, tip: 'The same pour, a new result', els: [B.again] },
+      { id: 'bar.surprise', label: 'Surprise me', group: on, tip: 'New colors and a new pour', els: [B.surprise] },
+      { id: 'bar.play', label: 'Pause', group: on, tip: 'Stop or start the paint', els: [B.play] },
+      { id: 'bar.view', label: 'Reset view', group: on, tip: 'Shows once you have moved', els: [B.view] },
+      { id: 'cup.gauge', label: 'Cup', group: on, tip: 'What is left in it, and refill', els: [$('cupgauge')] },
+      { id: 'hint', label: 'Hint', group: on, tip: 'What the tool does and the keys', els: [$('hint')] },
+      { id: 'fit', label: 'Fit button', group: on, tip: 'In the corner', els: [$('bFit')] },
+      ...toolItems,
+      { id: 'top.play', label: 'Pause', group: TOP, els: [$('bPause')] }, { id: 'top.clear', label: 'Clear', group: TOP, tip: 'Clean board', els: [$('bClear')] },
+      { id: 'top.base', label: 'Base coat', group: TOP, els: [$('bBase')] }, { id: 'top.rec', label: 'Record', group: TOP, tip: 'Records the board as video', els: [$('bRec')] }
+    ],
+    note: false,
+    onChange: () => { if (window.__kit) C.shown(); }
+  };
   const ICONS = { pour: 'sparkle', tool: 'brush', cup: 'layers', paint: 'detail', tilt: 'warp', look: 'light', file: 'render' };
   const sections = [...document.querySelectorAll('#panel > .sec')].map((s) => ({
     id: s.dataset.sec, title: s.querySelector(':scope > h2').textContent.trim(), icon: ICONS[s.dataset.sec] || 'dot', el: s
   }));
   const kit = window.SnickerKit.create({
-    app: 'Chysis', version: '2.0.2',
+    app: 'Chysis', version: '2.1.0', levels,
     viewer: $('view'),
     sections,
     presets: false,
@@ -71,6 +110,6 @@ function start() {
   kit.addTop($('bPause')); kit.addTop($('bClear')); kit.addTop($('bBase')); kit.addTop($('bRec'));
   kit.syncHistory();
   $('topbar').hidden = true; $('main').hidden = true;
-  setTimeout(() => C.fit(), 60);
+  setTimeout(() => { C.fit(); C.shown(); }, 60);
 }
 (function wait(n) { if (window.chysisKit || n > 200) start(); else setTimeout(() => wait(n + 1), 25); })(0);

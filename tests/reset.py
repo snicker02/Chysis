@@ -6,6 +6,7 @@ with sync_playwright() as p:
         pg = b.new_page(viewport={'width': vw[0], 'height': vw[1]}, has_touch=vw[2]); errs = []
         pg.on('pageerror', lambda e: errs.append(str(e)))
         pg.on('console', lambda m: errs.append(m.text) if m.type == 'error' and 'Failed to load resource' not in m.text else None)
+        pg.route('**/kit/*', lambda r: r.abort())   # the plain panel: these tests press its buttons
         pg.add_init_script("localStorage.setItem('chysis.seen','1'); if (!sessionStorage.getItem('x')) { sessionStorage.setItem('x','1'); localStorage.setItem('chysis.settings.v1', JSON.stringify({res:384, K:120, Mg:4, shape:'round', palName:'Galaxy'})); }")
         pg.goto('http://localhost:8765/index.html'); pg.wait_for_function('window.chysis')
         pg.evaluate("window.chysis.runTechnique('Swirl')"); pg.wait_for_timeout(1500)

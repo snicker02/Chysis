@@ -1,10 +1,11 @@
 // Chysis — acrylic paint pouring simulator. MIT © 2026 Brad Stefanov (snicker02)
-import { Sim, rgb2od } from './engine/sim.js?v=2.0.2';
-import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait, normalizeEntry, defaultDensity, PATTERNS, patternStrokes } from './engine/cup.js?v=2.0.2';
-import { Recorder, recordingSupport } from './engine/recorder.js?v=2.0.2';
-import { PourString, rasterizeString, makeStringField } from './engine/string.js?v=2.0.2';
+import { Sim, rgb2od } from './engine/sim.js?v=2.1.0';
+import { PALETTES, TECHNIQUES, Cup, hexToRgb, rgbToHex, randomPalette, rock, pourPath, wait, normalizeEntry, defaultDensity, PATTERNS, patternStrokes } from './engine/cup.js?v=2.1.0';
+import { Recorder, recordingSupport } from './engine/recorder.js?v=2.1.0';
+import { PourString, rasterizeString, makeStringField } from './engine/string.js?v=2.1.0';
+import { buildBar, setBtn, Gallery } from './ui/simple.js?v=2.1.0';
 
-const VERSION = '2.0.2';
+const VERSION = '2.1.0';
 const STORE = 'chysis.settings.v1';
 const REF = 768;               // reference resolution: physics constants are tuned here
 const $ = (id) => document.getElementById(id);
@@ -25,6 +26,7 @@ const DEFAULTS = {
   tiltMax: 0.045, gloss: 0.65, dry: 0, bump: 0.4, light: 125, lace: 0.6, sparkle: 1,
   baseColor: '#ffffff', boardColor: '#efece6', bgColor: '#2a2b30', shape: '1:1', res: coarse ? 512 : 768,
   techBase: true, pngScale: 2, recFmt: 'mp4', recFps: 30, mbps: 12,
+  lastPour: 'Flip cup',
   palName: 'Ocean', palette: PALETTES.Ocean.map(normalizeEntry),
 };
 let P = { ...DEFAULTS, palette: DEFAULTS.palette.map(e => ({ ...e })) };
@@ -56,7 +58,7 @@ if (coarse) sim.undoMax = 2;
 // GPU context loss (phones reclaim it when the tab is backgrounded). The painting exists only on the GPU,
 // so it is copied to memory whenever the page is hidden; on restore the simulation is rebuilt and the
 // copy put back. If this device can't read float textures back, the board restarts empty.
-let glLost = false;
+let glLost = false, started = false;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { if (!glLost) sim.stash(); }
   else if (!glLost) sim.dropStash();
@@ -119,17 +121,19 @@ function resizeCanvas() {
 }
 function fitView() {
   if (!sim.w) return;
-  const tabbed = document.body.classList.contains('tabbed');
+  const tabbed = document.body.classList.contains('tabbed'), plain = document.body.classList.contains('sk-nosecs');
   const d = V.dpr;
   // keep the board clear of the overlays (tool strip, cup gauge)
-  const pad = tabbed ? { l: 8, r: 46, t: 8, b: 60 } : { l: 18, r: 136, t: 18, b: 34 };   // tool strip + cup gauge on the right (palettes open on the left)
+  const pad = plain ? (!tabbed ? { l: 18, r: 90, t: 18, b: 88 } : V.cw > V.ch ? { l: 8, r: 66, t: 8, b: 72 } : { l: 10, r: 10, t: 10, b: 148 })   // Simple / My setup: the bar under the board
+    : tabbed ? { l: 8, r: 46, t: 8, b: 60 } : { l: 18, r: 136, t: 18, b: 34 };   // tool strip + cup gauge on the right (palettes open on the left)
   const aw = Math.max(40, V.cw - (pad.l + pad.r) * d), ah = Math.max(40, V.ch - (pad.t + pad.b) * d);
   V.scale = Math.max(sim.w / aw, sim.h / ah);
   const acx = (pad.l * d + V.cw - pad.r * d) / 2, acy = (pad.b * d + V.ch - pad.t * d) / 2;
   V.cx = sim.w / 2 - (acx - V.cw / 2) * V.scale;
   V.cy = sim.h / 2 - (acy - V.ch / 2) * V.scale;
-  V.autoFit = true;
+  V.autoFit = true; V.fit = { scale: V.scale, cx: V.cx, cy: V.cy };
 }
+function viewMoved() { const f = V.fit; return !!f && (Math.abs(V.scale / f.scale - 1) > 0.01 || Math.hypot(V.cx - f.cx, V.cy - f.cy) > 0.01 * N); }
 function toSim(clientX, clientY) {
   const r = canvas.getBoundingClientRect();
   const px = (clientX - r.left) * V.dpr, py = (r.bottom - clientY) * V.dpr;
@@ -335,6 +339,7 @@ const director = {
 function runTechnique(name) {
   const fn = TECHNIQUES[name];
   if (!fn) return;
+  poured(name);
   sim.snapshot(); updateUndo();
   paused = false; syncPause();
   liftString(false);
@@ -344,6 +349,7 @@ function runTechnique(name) {
 function runPattern(name) {
   const strokes = patternStrokes(name, P.patSize, P.patAngle * Math.PI / 180);
   if (!strokes.length) return;
+  poured(name);
   sim.snapshot(); updateUndo();
   paused = false; syncPause();
   liftString(false);
@@ -354,6 +360,17 @@ function runPattern(name) {
     yield wait(1);
   })(), name);
   toast('Pattern: ' + name);
+}
+// what is on the board: the last one-tap pour, until you work on it by hand (then a new palette only fills the cup)
+let byHand = false;
+function poured(name) { P.lastPour = name; byHand = false; persist(); }
+function pourNow(name) {
+  if (TECHNIQUES[name]) runTechnique(name);
+  else if (PATTERNS[name]) { P.pattern = name; $('patSel').value = name; runPattern(name); }
+}
+function newColors(pal, name) {
+  setPalette(pal, name);
+  if (byHand) toast('The cup has your new colors'); else pourNow(P.lastPour);
 }
 function* flipAt(x, y) {
   if (cup.remaining() < P.cupVolume * 0.05) refill();
@@ -383,6 +400,7 @@ function liftString(say) { if (!str.active) return; str.clear(); strTarget = nul
 
 function startStroke(sp) {
   const tool = P.tool;
+  if (tool !== 'tilt') byHand = true;
   if (tool === 'string') {
     const grabR = Math.max(0.04 * N, 16 * V.dpr * V.scale);
     if (str.active && str.grab(sp, grabR)) {
@@ -412,12 +430,13 @@ function startStroke(sp) {
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  V.autoFit = false;
   if (e.pointerType === 'mouse' && e.button !== 0) {
+    V.autoFit = false;
     gesture = { mode: 'pan', id: e.pointerId, x: e.clientX, y: e.clientY, cx: V.cx, cy: V.cy };
     return;
   }
   if (pointers.size === 2) {
+    V.autoFit = false;
     endStroke(); tiltDrag = null;
     const [a, b] = [...pointers.values()];
     gesture = { mode: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, s0: V.scale, m0: toSim((a.x + b.x) / 2, (a.y + b.y) / 2) };
@@ -520,7 +539,7 @@ function look() {
 
 function frame(now) {
   requestAnimationFrame(frame);
-  if (glLost) return;
+  if (glLost || (pic && pic.open())) { lastT = now; return; }   // nothing flows behind the pictures
   const dtReal = Math.min(0.1, (now - lastT) / 1000); lastT = now;
   frames++;
   if (now - fpsT > 500) { fps = frames * 1000 / (now - fpsT); frames = 0; fpsT = now; updateStat(); }
@@ -673,6 +692,12 @@ function toast(msg, ms = 1800) {
 function updateStat() {
   const busy = director.name ? ' · ' + director.name : '';
   $('stat').textContent = `${sim.w}×${sim.h} · ${sim.fname} · ${Math.round(fps)} fps${busy}`;
+  // Simple has no Detail setting: a device that can't keep up gets less of it by itself, between pours
+  if (window.__kit && !window.__kit.itemShown('res')) {
+    updateStat.slow = !paused && fps < 22 && performance.now() > 8000 && !document.hidden ? (updateStat.slow || 0) + 1 : 0;
+    if (updateStat.slow > 8 && P.res > 384 && !director.busy && !stroke) { updateStat.slow = 0; P.res = P.res > 768 ? 768 : P.res > 512 ? 512 : 384; $('res').value = String(P.res); persist(); allocate(true); }
+    return;
+  }
   // one gentle nudge if this device can't keep up
   if (!paused && fps < 22 && performance.now() > 8000 && !updateStat.warned) {
     updateStat.warned = true;
@@ -1033,7 +1058,7 @@ function init() {
   document.querySelectorAll('#tools button').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
   $('bPause').addEventListener('click', () => { paused = !paused; syncPause(); });
   $('bUndo').addEventListener('click', doUndo);
-  const clearAll = () => { sim.snapshot(); updateUndo(); director.stop(); liftString(false); sim.clear(); refill(); };
+  const clearAll = () => { sim.snapshot(); updateUndo(); director.stop(); liftString(false); sim.clear(); refill(); byHand = true; };
   $('bClear').addEventListener('click', clearAll);
   $('stringDip').addEventListener('change', () => { P.stringDip = $('stringDip').value; persist(); });
   bindSelect('silMode', 'silMode', () => setTool(P.tool));
@@ -1125,6 +1150,35 @@ function init() {
     }
   });
 }
+// ─────────────── the controls on the picture (Simple and My setup; ui/kit-glue.js decides which show) ───────────────
+const fileOf = (n) => n.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+let pic = null;
+if (window.SnickerKit) {
+  const bar = buildBar(view, [
+    ['pours', 'pictures', 'Pours', 'Pick a pour by its picture', () => pic.pours.open()],
+    ['colors', 'colors', 'Colors', 'Pick the colors in the cup', () => pic.colors.open()],
+    ['again', 'again', 'Pour again', 'The same pour, but it never comes out the same', () => pourNow(P.lastPour)],
+    ['surprise', 'surprise', 'Surprise me', 'New colors and a new pour', () => $('bSurprise').click()],
+    ['play', 'pause', 'Pause', 'Stop or start the paint', () => { $('bPause').click(); syncPic(); }],
+    ['view', 'view', 'Reset view', 'Fit the board again', () => { fitView(); syncPic(); }],
+  ]);
+  const one = (names, pre = '') => names.map((n) => ({ key: n, name: n, file: pre + fileOf(n) }));
+  pic = {
+    btn: bar.btn, open: () => pic.pours.isOpen || pic.colors.isOpen,
+    pours: new Gallery({ host: view, title: 'Pours', version: VERSION, current: () => P.lastPour,
+      groups: () => [['Techniques', one(Object.keys(TECHNIQUES))], ['Lines and shapes', one(Object.keys(PATTERNS))], ['Pour it yourself', [{ key: '', name: 'A clean board' }]]],
+      onPick: (k) => { if (k) pourNow(k); else { $('bClear').click(); toast('Pick a tool and drag on the board'); } } }),
+    colors: new Gallery({ host: view, title: 'Colors', version: VERSION, current: () => P.palName,
+      groups: () => [['', one(Object.keys(PALETTES), 'colors-')], ['', [{ key: '', name: '🎲 Random colors' }]]],
+      onPick: (k) => (k ? newColors(PALETTES[k], k) : newColors(randomPalette(), 'Custom')) }),
+  };
+  let on = null;
+  const syncPic = () => {
+    const m = !viewMoved(); if (bar.btn.view.hidden !== m) bar.btn.view.hidden = m;
+    if (on !== !paused) { on = !paused; setBtn(bar.btn.play, on ? 'pause' : 'play', on ? 'Pause' : 'Play'); }
+  };
+  setInterval(syncPic, 300);
+}
 function doUndo() { director.stop(); if (sim.undo()) toast('Undone'); updateUndo(); }
 // for the snicker-kit glue (ui/kit-glue.js): board size, a render at a whole-number scale, undo
 window.chysisKit = {
@@ -1135,7 +1189,22 @@ window.chysisKit = {
     c.getContext('2d').putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
     return c;
   },
-  undo: doUndo, canUndo: () => sim.canUndo(), fit: () => fitView()
+  undo: doUndo, canUndo: () => sim.canUndo(), fit: () => fitView(), pic,
+  // the setup changed: use a tool that shows, fit the board to the new layout, and never start Simple on an empty board
+  shown() {
+    const kit = window.__kit, ok = (t) => kit.itemShown('tool.' + t);
+    if (!ok(P.tool)) { const t = [...document.querySelectorAll('#tools button')].map((b) => b.dataset.tool).find(ok); if (t) setTool(t); }
+    if (V.autoFit !== false) requestAnimationFrame(fitView);
+    if (kit.level === 'simple' && !started && !director.busy) pourNow(P.lastPour);
+    started = true;
+  },
+  // tools/thumbs.py: the pictures of the pours and the palettes
+  pictures: () => [...Object.keys(TECHNIQUES), ...Object.keys(PATTERNS)].map((n) => [n, 'Ocean', fileOf(n)]).concat(Object.keys(PALETTES).map((n) => ['Swirl', n, 'colors-' + fileOf(n)])),
+  async picture(name, pal, side) {
+    paused = true; P.shape = '8:5'; P.res = side; P.pattern = name; allocate(false); setPalette(PALETTES[pal], pal); pourNow(name); paused = true;
+    let k = 0; while (director.busy && k++ < 4000) { simulate(16); if (k % 8 === 0) await new Promise((r) => setTimeout(r)); }
+    return this.render(480 / sim.w);
+  }
 };
 function applyAllUI() {
   syncSliders();
